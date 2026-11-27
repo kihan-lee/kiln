@@ -78,7 +78,16 @@ For each changed file, kiln decides what to render:
 - A file inside a directory with `kustomization.yaml`: `kubectl kustomize` on that directory (`kustomize build` if `kustomize` is installed). If the kustomization doesn't list the file or its subdirectory, the file isn't part of it, and kiln keeps walking up
 - Any other YAML file with `apiVersion:` and `kind:`: the file as is
 
-The rendered output goes to kubeconform. If rendering itself fails, that's reported as a kubeconform failure. The same output goes to kube-linter. If the project root has a `.kube-linter.yaml`, kiln uses it. Otherwise it uses kube-linter's defaults minus `no-read-only-root-fs` and `run-as-non-root` (those are hardening rules and flag too much on ordinary workloads). Pick your rules in `.kube-linter.yaml`, and record exceptions for a specific object with an `ignore-check.kube-linter.io/<check>: "reason"` annotation. kiln treats that annotation as a suppression (see below).
+The rendered output goes to kubeconform. If rendering itself fails, that's reported as a kubeconform failure. The same output goes to kube-linter. If the project root has a `.kube-linter.yaml`, kiln uses it. Otherwise it uses kube-linter's defaults minus `no-read-only-root-fs` and `run-as-non-root` (those are hardening rules and flag too much on ordinary workloads). Pick your rules in `.kube-linter.yaml`. Exceptions for a specific object go in `kube-linter.allow` in the project config (`kiln.toml`, `[tool.kiln]`, `[package.metadata.kiln]`). kiln drops only the findings for that object and check, and passes if nothing is left. An `ignore-check.kube-linter.io/` annotation in a manifest is blocked as a suppression (see below).
+
+```toml
+[[kube-linter.allow]]
+object = "gpu-operator/nvidia-mps-control-daemon"
+check = "host-pid"
+reason = "The MPS server needs the host PID namespace to receive client PIDs"
+```
+
+`object` is the `namespace/name` that kube-linter shows, and `reason` can't be empty.
 
 If the project contains YAML with `apiVersion: kyverno.io/...` or `policies.kyverno.io/...`, kiln runs `kyverno apply` with all of those policies against the rendered output. Violations of Audit policies are blocked too: kiln only looks at what you're changing now, so blocking new violations is the right call. When a policy file changes, it can break manifests that were already there, so kiln checks every unit in the project. Each unit is run separately, which gets slow when there are many. Policies that look up other resources in the cluster can't be evaluated offline. Use a kyverno CLI that matches the Kyverno version on your cluster (1.20 doesn't read `kyverno.io/v1 ClusterPolicy`). Anything repo-specific, like a chart that uses several values files, belongs in a custom check.
 
@@ -148,7 +157,7 @@ With this in your project config, kiln blocks comments, module docstrings, and s
 - Python: full-line comments, trailing comments, and the module docstring. A `#` inside a string isn't a comment. Function and class docstrings are allowed.
 - Rust: lines starting with `//`. Doc comments (`///`, `//!`) are allowed.
 - CUDA, C, C++: `//` comments and every line of a `/* */` comment. Strings, raw strings (`R"(...)"`), and character literals aren't comments, and digit separators (`1'000`) are handled. Doc comments (`///`, `//!`, `/** */`, `/*! */`) are allowed.
-- Suppressions are blocked: `noqa`, `type: ignore`, `ty: ignore`, `pyright: ignore`, `mypy: ignore`, `ruff: noqa`, `pylint: disable`, Rust's `#[allow(` and `#[expect(`, `NOLINT` in C-family code, `#pragma nv_diag_suppress`, `#pragma diag_suppress`, `#pragma GCC diagnostic ignored`, `#pragma clang diagnostic ignored`, `#pragma warning(disable`, and the `ignore-check.kube-linter.io/` annotation in YAML. For YAML, kiln only looks at that annotation, not at comments. Exceptions you really need go in config (`per-file-ignores`, `[lints]`).
+- Suppressions are blocked: `noqa`, `type: ignore`, `ty: ignore`, `pyright: ignore`, `mypy: ignore`, `ruff: noqa`, `pylint: disable`, Rust's `#[allow(` and `#[expect(`, `NOLINT` in C-family code, `#pragma nv_diag_suppress`, `#pragma diag_suppress`, `#pragma GCC diagnostic ignored`, `#pragma clang diagnostic ignored`, `#pragma warning(disable`, and the `ignore-check.kube-linter.io/` annotation in YAML. For YAML, kiln only looks at that annotation, not at comments. Exceptions you really need go in config (`per-file-ignores`, `[lints]`, `kube-linter.allow`).
 - Comments that pass: tool directives (`pragma`, `fmt:`, `type:` type comments, `coding`, `clang-format`) and a `#!` on the first line.
 
 ### Cleaning up existing comments (clean)

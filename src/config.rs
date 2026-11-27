@@ -111,11 +111,28 @@ pub struct Custom {
     pub exts: Option<Vec<String>>,
 }
 
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Allow {
+    pub object: String,
+    pub check: String,
+    pub reason: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct KubeLinter {
+    #[serde(default)]
+    allow: Vec<Allow>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Kiln {
     #[serde(default)]
     check: Vec<Custom>,
+    #[serde(default, rename = "kube-linter")]
+    kube_linter: KubeLinter,
     docs: Option<Vec<String>>,
     comments: Option<bool>,
     tests: Option<bool>,
@@ -178,6 +195,7 @@ fn read_kiln(dir: &Path) -> Result<Kiln, String> {
     for (_, kiln) in sources(dir) {
         let kiln = kiln?;
         found.check.extend(kiln.check);
+        found.kube_linter.allow.extend(kiln.kube_linter.allow);
         found.docs = found.docs.or(kiln.docs);
     }
     Ok(found)
@@ -185,6 +203,27 @@ fn read_kiln(dir: &Path) -> Result<Kiln, String> {
 
 pub fn custom_checks(dir: &Path) -> Result<Vec<Custom>, String> {
     read_kiln(dir).map(|k| k.check)
+}
+
+pub fn lint_allows(dir: &Path) -> Result<Vec<Allow>, String> {
+    let allow = read_kiln(dir)?.kube_linter.allow;
+    let plain = |v: &str| !v.is_empty() && !v.contains(|c: char| c.is_whitespace() || c == '|');
+    for a in &allow {
+        let (namespace, name) = a.object.split_once('/').unwrap_or_default();
+        if !plain(&a.object) || namespace.is_empty() || name.is_empty() || !plain(&a.check) {
+            return Err(format!(
+                "kube-linter.allow: object 는 \"네임스페이스/이름\", check 는 규칙 이름이어야 합니다 ({} {})",
+                a.object, a.check
+            ));
+        }
+        if a.reason.trim().is_empty() {
+            return Err(format!(
+                "kube-linter.allow: {} {} 의 reason 이 비어 있습니다",
+                a.object, a.check
+            ));
+        }
+    }
+    Ok(allow)
 }
 
 pub fn local_docs(dir: &Path) -> Option<Vec<String>> {
@@ -274,6 +313,42 @@ mod tests {
 
         std::fs::write(base.join("kiln.toml"), "coments = false\n").unwrap();
         assert!(super::custom_checks(&base).is_err());
+    }
+
+    #[test]
+    fn reads_kube_linter_allows_and_requires_reason() {
+        let base = std::env::temp_dir().join(format!("kiln-allow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let entry = |object: &str, reason: &str| {
+            format!("[[kube-linter.allow]]\nobject = \"{object}\"\ncheck = \"host-pid\"\nreason = \"{reason}\"\n")
+        };
+        std::fs::write(
+            base.join("kiln.toml"),
+            entry("gpu-operator/mps", "MPS 는 호스트 PID 가 필요"),
+        )
+        .unwrap();
+        let found = super::lint_allows(&base).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].object.as_str(), found[0].check.as_str()),
+            ("gpu-operator/mps", "host-pid")
+        );
+
+        std::fs::write(base.join("kiln.toml"), entry("gpu-operator/mps", " ")).unwrap();
+        assert!(super::lint_allows(&base).unwrap_err().contains("reason"));
+
+        std::fs::write(base.join("kiln.toml"), entry("mps", "x")).unwrap();
+        assert!(super::lint_allows(&base)
+            .unwrap_err()
+            .contains("네임스페이스/이름"));
+
+        std::fs::write(
+            base.join("kiln.toml"),
+            "[[kube-linter.allow]]\nobject = \"a/b\"\ncheck = \"host-pid\"\nreason = \"x\"\nwhy = \"y\"\n",
+        )
+        .unwrap();
+        assert!(super::lint_allows(&base).is_err());
     }
 
     #[test]

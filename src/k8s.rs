@@ -10,12 +10,24 @@ const KUSTOMIZATION: [&str; 3] = ["kustomization.yaml", "kustomization.yml", "Ku
 const YAML: [&str; 2] = ["yaml", "yml"];
 const SHELL: [&str; 2] = ["sh", "bash"];
 
+pub const DROP_ALLOWED: &str = r#"BEGIN { n = split(allow, rule, " ") }
+/^Error: found [0-9]+ lint errors/ { next }
+{
+  for (i = 1; i <= n; i++) {
+    split(rule[i], p, "|")
+    if (index($0, "(object: " p[1] " ") && index($0, "(check: " p[2] ",")) next
+  }
+  print
+}"#;
+
 const RENDER: &str = r#"tool=$1
 cache=$2
 kustomize=$3
 lint=$4
 policies=$5
-shift 5
+allow=$6
+drop=$7
+shift 7
 mkdir -p "$cache"
 err=$(mktemp)
 work=$(mktemp -d)
@@ -33,7 +45,10 @@ while [ $# -gt 0 ]; do
   esac || { echo "$target: 그리기 실패"; cat "$err"; fail=1; continue; }
   case $tool in
     kubeconform) res=$(printf '%s\n' "$out" | kubeconform -strict -ignore-missing-schemas -cache "$cache" - 2>&1) ;;
-    kube-linter) res=$(printf '%s\n' "$out" | kube-linter lint $lint - 2>&1) ;;
+    kube-linter) res=$(printf '%s\n' "$out" | kube-linter lint $lint - 2>&1) || {
+      res=$(printf '%s\n' "$res" | awk -v allow="$allow" "$drop")
+      ! printf '%s\n' "$res" | grep -q '(check: '
+    } ;;
     kyverno) printf '%s\n' "$out" > "$doc"; res=$(kyverno apply $policies --resource "$doc" 2>&1) ;;
   esac || { echo "$target:"; printf '%s\n' "$res" | grep -v -e '^Warning:' -e '^Applying ' -e '^pass: ' -e '^$'; fail=1; }
 done
@@ -237,6 +252,12 @@ pub fn plan(
     if !helm && needs(|u| matches!(u, Unit::Chart(_))) {
         missing.push("helm".into());
     }
+    let allow = crate::config::lint_allows(dir)
+        .unwrap_or_default()
+        .iter()
+        .map(|a| format!("{}|{}", a.object, a.check))
+        .collect::<Vec<_>>()
+        .join(" ");
     let lint = KUBE_LINTER
         .iter()
         .find(|n| dir.join(n).is_file())
@@ -267,6 +288,8 @@ pub fn plan(
         argv.push(kustomize.unwrap_or("kubectl kustomize").into());
         argv.push(lint.clone());
         argv.push(policies.join(" "));
+        argv.push(allow.clone());
+        argv.push(DROP_ALLOWED.into());
         argv.extend(targets.iter().cloned());
         let shown: Vec<&str> = targets
             .iter()
@@ -282,5 +305,46 @@ pub fn plan(
             format!("{name} < {}", shown.join(" "))
         };
         checks.push(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DROP_ALLOWED;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn drop_allowed(allow: &str, input: &str) -> String {
+        let mut child = Command::new("awk")
+            .args(["-v", &format!("allow={allow}"), DROP_ALLOWED])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    }
+
+    #[test]
+    fn drops_only_the_allowed_object_and_check() {
+        let input = "KubeLinter 0.8.3\n\
+<standard input>: (object: gpu-operator/mps apps/v1, Kind=DaemonSet) shares hostPID (check: host-pid, remediation: x)\n\
+<standard input>: (object: gpu-operator/mps apps/v1, Kind=DaemonSet) cpu request 0 (check: unset-cpu-requirements, remediation: x)\n\
+<standard input>: (object: gpu-operator/mps-other apps/v1, Kind=DaemonSet) shares hostPID (check: host-pid, remediation: x)\n\
+Error: found 3 lint errors\n";
+        let out = drop_allowed("gpu-operator/mps|host-pid", input);
+        assert!(!out.contains("gpu-operator/mps apps/v1, Kind=DaemonSet) shares hostPID"));
+        assert!(out.contains("(check: unset-cpu-requirements"));
+        assert!(out.contains("gpu-operator/mps-other"));
+        assert!(!out.contains("Error: found"));
+
+        let all = drop_allowed("gpu-operator/mps|host-pid gpu-operator/mps|unset-cpu-requirements gpu-operator/mps-other|host-pid", input);
+        assert!(!all.contains("(check: "));
+        assert_eq!(drop_allowed("", input).matches("(check: ").count(), 3);
     }
 }
