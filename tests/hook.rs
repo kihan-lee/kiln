@@ -706,6 +706,11 @@ fn ruff_and_ty_are_found_on_path_and_an_active_environment_wins() {
 
 const RUFF: &str = r#"
 args = [a for a in sys.argv[1:] if a == "-" or not a.startswith("-")]
+if args[0] == "format":
+    texts = [sys.stdin.read()] if args[-1] == "-" else [open(n).read() for n in args[1:]]
+    ugly = any("UGLY" in t for t in texts)
+    print("문구는 버전마다 다름" if ugly else "")
+    sys.exit(1 if ugly else 0)
 found = []
 def scan(name, text):
     for n, line in enumerate(text.splitlines(), 1):
@@ -1453,4 +1458,30 @@ fn turning_tools_off_ignores_the_ones_kiln_installed() {
     repo.commit();
     assert!(status("on").contains("kiln/tools/bin/shellcheck"));
     assert!(!status("off").contains("kiln/tools/bin/shellcheck"));
+}
+
+#[test]
+fn format_blocks_only_files_that_were_formatted_before() {
+    let repo = Repo::new(
+        "newformat",
+        (
+            "pyproject.toml",
+            "[project]\nname = \"x\"\n\n[tool.ruff.format]\n",
+        ),
+    );
+    let path = with_tools(&repo);
+    let home = repo.base.join("home");
+    let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
+    repo.write("old.py", "UGLY = 1\n");
+    repo.write("clean.py", "x = 1\n");
+    repo.commit();
+    repo.hook_with("start", "s", &envs);
+
+    repo.write("old.py", "UGLY = 1\ny = 2\n");
+    assert_eq!(repo.hook_with("stop", "s", &envs), None);
+
+    repo.write("clean.py", "UGLY = 1\n");
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert!(text.contains("포맷 필요: clean.py"), "{text}");
+    assert!(!text.contains("포맷 필요: old.py"), "{text}");
 }

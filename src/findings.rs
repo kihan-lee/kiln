@@ -245,39 +245,34 @@ fn format(check: &Check, target: &Target, path: &str) -> Outcome {
         Some(1) => {}
         _ => return Outcome::Skipped(text_of(&out)),
     }
-    let text = text_of(&out);
-    let unformatted: Vec<&str> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("Would reformat: "))
-        .collect();
-    if unformatted.is_empty() || matches!(target.baseline, Baseline::Everything) {
-        return Outcome::failed(text);
+    if matches!(target.baseline, Baseline::Everything) {
+        return Outcome::failed(text_of(&out));
     }
-    let was_formatted = |file: &str| {
-        let full = target.dir.join(file);
-        match target.baseline.before(target.root, &full) {
+    let formatted = |file: &Path, content: &[u8]| {
+        let argv: Vec<String> = [
+            check.argv[0].as_str(),
+            "format",
+            "--check",
+            "--force-exclude",
+            "--stdin-filename",
+            &file.to_string_lossy(),
+            "-",
+        ]
+        .map(String::from)
+        .to_vec();
+        with_input(command(&argv, target.dir, path), content).is_some_and(|o| o.status.success())
+    };
+    let fresh: Vec<String> = target
+        .files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "py"))
+        .filter(|f| fs::read(f).is_ok_and(|now| !formatted(f, &now)))
+        .filter(|f| match target.baseline.before(target.root, f) {
             Before::New => true,
             Before::Unknown => false,
-            Before::Content(content) => {
-                let argv: Vec<String> = [
-                    check.argv[0].as_str(),
-                    "format",
-                    "--check",
-                    "--stdin-filename",
-                    &full.to_string_lossy(),
-                    "-",
-                ]
-                .map(String::from)
-                .to_vec();
-                with_input(command(&argv, target.dir, path), &content)
-                    .is_some_and(|o| o.status.success())
-            }
-        }
-    };
-    let fresh: Vec<String> = unformatted
-        .into_iter()
-        .filter(|f| was_formatted(f))
-        .map(|f| format!("포맷 필요: {f}"))
+            Before::Content(before) => formatted(f, &before),
+        })
+        .map(|f| format!("포맷 필요: {}", relative(target.dir, f).display()))
         .collect();
     if fresh.is_empty() {
         return Outcome::Passed;
