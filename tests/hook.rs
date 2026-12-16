@@ -203,6 +203,75 @@ fn checks_only_lines_added_after_session_start() {
 }
 
 #[test]
+fn snapshots_copy_only_files_the_comment_check_reads() {
+    let repo = Repo::new("copies", PY);
+    repo.write("a.py", "x = 1\n");
+    repo.write("output/page.png", "png");
+    repo.write("output/data.json", "{}");
+    repo.hook("start", "s");
+
+    let snapshot = fs::read_dir(repo.state.join("kiln"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("index").is_file())
+        .unwrap();
+    let index = fs::read_to_string(snapshot.join("index")).unwrap();
+    assert_eq!(index.lines().count(), 3, "{index}");
+    let copies: Vec<String> = fs::read_dir(snapshot.join("files"))
+        .unwrap()
+        .flatten()
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert_eq!(copies, vec!["x = 1\n"]);
+}
+
+#[test]
+fn rewriting_the_same_content_is_not_a_change_but_new_content_is() {
+    let repo = Repo::new(
+        "rewrite",
+        (
+            "kiln.toml",
+            "[[check]]\nname = \"deny\"\nrun = \"exit 1\"\nexts = [\"json\"]\nhook = true\n",
+        ),
+    );
+    let large = "a".repeat(3 * 1024 * 1024);
+    repo.write("small.json", "{}");
+    repo.write("large.json", &large);
+    repo.hook("start", "s");
+    assert_eq!(repo.hook("stop", "s"), None);
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    repo.write("small.json", "{}");
+    assert_eq!(repo.hook("stop", "s"), None);
+
+    repo.write("small.json", "[]");
+    assert!(blocked(&repo.hook("stop", "s")));
+    repo.write("small.json", "{}");
+    assert_eq!(repo.hook("stop", "s"), None);
+
+    repo.write("large.json", &large.replace('a', "b"));
+    assert!(blocked(&repo.hook("stop", "s")));
+}
+
+#[test]
+fn a_nested_repo_that_was_already_there_is_not_a_change() {
+    let repo = Repo::new(
+        "nested",
+        (
+            "kiln.toml",
+            "[[check]]\nname = \"deny\"\nrun = \"exit 1\"\nhook = true\n",
+        ),
+    );
+    repo.write("inner/a.txt", "a");
+    repo.git(&["init", "-q", "inner"]);
+    repo.hook("start", "s");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    repo.write("inner/b.txt", "b");
+    assert_eq!(repo.hook("stop", "s"), None);
+}
+
+#[test]
 fn blocks_suppressions() {
     let repo = Repo::new("suppress", PY);
     repo.hook("start", "s");

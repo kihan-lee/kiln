@@ -16,7 +16,7 @@ use config::Config;
 use scope::Baseline;
 use serde_json::{json, Value};
 use state::State;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -352,14 +352,6 @@ fn status() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn session_files(dirty: &[PathBuf], snapshot: &HashMap<PathBuf, String>) -> Vec<(PathBuf, String)> {
-    dirty
-        .iter()
-        .map(|f| (f.clone(), state::content_hash(f)))
-        .filter(|(f, digest)| snapshot.get(f) != Some(digest))
-        .collect()
-}
-
 fn with_event(mut entry: Value, event: &str) -> Value {
     entry["event"] = json!(event);
     entry
@@ -376,10 +368,14 @@ fn hook_stop(root: &Path, session: &str, state: &State, foreign: &HashSet<PathBu
         notes: Vec::new(),
     };
     let snapshot = state.load_snapshot(root).unwrap_or_default();
-    let mut changed = session_files(&git::dirty_files(root), &snapshot);
+    let mut dirty = git::dirty_files(root);
     if let Some(touched) = state.load_touched(root) {
-        changed.retain(|(f, _)| touched.contains(f) && !foreign.contains(f));
+        dirty.retain(|f| touched.contains(f) && !foreign.contains(f));
     }
+    let changed: Vec<(PathBuf, String)> = dirty
+        .into_iter()
+        .filter_map(|f| snapshot.change(&f).map(|digest| (f, digest)))
+        .collect();
     if changed.is_empty() {
         return stopped;
     }

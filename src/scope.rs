@@ -1,12 +1,11 @@
 use crate::git;
-use crate::state::State;
-use std::collections::HashMap;
+use crate::state::{Snapshot, State};
 use std::path::{Path, PathBuf};
 
 pub enum Baseline<'a> {
     Session {
         state: &'a State,
-        snapshot: &'a HashMap<PathBuf, String>,
+        snapshot: &'a Snapshot,
     },
     Index,
     Ref(String),
@@ -18,7 +17,7 @@ impl Baseline<'_> {
         let name = file.to_string_lossy();
         match self {
             Baseline::Session { state, snapshot } => {
-                if let Some(copy) = snapshot.get(file).and_then(|d| state.snapshot_copy(d)) {
+                if let Some(copy) = snapshot.digest(file).and_then(|d| state.snapshot_copy(d)) {
                     return Some(git::added_since_copy(root, &copy, file));
                 }
                 git::is_tracked(root, file).then(|| git::added_since_head(root, file))
@@ -39,7 +38,7 @@ impl Baseline<'_> {
         let added = |args: &[&str]| !git::git(root, args).trim().is_empty();
         match self {
             Baseline::Session { snapshot, .. } => {
-                !snapshot.contains_key(file) && !git::is_tracked(root, file)
+                !snapshot.contains(file) && !git::is_tracked(root, file)
             }
             Baseline::Index => added(&[
                 "diff",

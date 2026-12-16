@@ -426,16 +426,28 @@ pub fn marks(file: &Path) -> Vec<(usize, String)> {
     )
 }
 
-pub fn marks_in(src: &str, ext: &str) -> Vec<(usize, String)> {
+type Marker = fn(&str) -> Vec<(usize, String)>;
+
+fn marker(ext: &str) -> Option<Marker> {
     match ext {
-        "py" => python_marks(src),
-        "rs" => rust_marks(src),
-        x if C_EXTS.contains(&x) => c_marks(src),
-        "yaml" | "yml" => hash_marks(src, true),
-        "sh" | "bash" => hash_marks(src, false),
-        "sql" => sql_marks(src),
-        _ => Vec::new(),
+        "py" => Some(python_marks),
+        "rs" => Some(rust_marks),
+        x if C_EXTS.contains(&x) => Some(c_marks),
+        "yaml" | "yml" => Some(|src| hash_marks(src, true)),
+        "sh" | "bash" => Some(|src| hash_marks(src, false)),
+        "sql" => Some(sql_marks),
+        _ => None,
     }
+}
+
+pub fn marks_in(src: &str, ext: &str) -> Vec<(usize, String)> {
+    marker(ext).map_or_else(Vec::new, |find| find(src))
+}
+
+pub fn is_checked(file: &Path) -> bool {
+    file.extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| marker(x).is_some())
 }
 
 pub fn new_findings(

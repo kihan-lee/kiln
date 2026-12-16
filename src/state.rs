@@ -1,3 +1,4 @@
+use crate::comments;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -40,6 +41,47 @@ pub fn stamp(file: &Path) -> String {
 
 pub fn content_hash(file: &Path) -> String {
     fs::read(file).map_or_else(|_| "missing".into(), |b| hash_bytes(&[&b]))
+}
+
+fn is_large(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() > SNAPSHOT_LIMIT)
+}
+
+fn digest(file: &Path) -> String {
+    if is_large(file) {
+        stamp(file)
+    } else {
+        content_hash(file)
+    }
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    files: HashMap<PathBuf, Saved>,
+}
+
+struct Saved {
+    digest: String,
+    stamp: String,
+}
+
+impl Snapshot {
+    pub fn contains(&self, file: &Path) -> bool {
+        self.files.contains_key(file)
+    }
+
+    pub fn digest(&self, file: &Path) -> Option<&str> {
+        self.files.get(file).map(|s| s.digest.as_str())
+    }
+
+    pub fn change(&self, file: &Path) -> Option<String> {
+        let saved = self.files.get(file);
+        if saved.is_some_and(|s| s.stamp == stamp(file)) {
+            return None;
+        }
+        let now = digest(file);
+        saved.is_none_or(|s| s.digest != now).then_some(now)
+    }
 }
 
 pub struct State {
@@ -89,26 +131,32 @@ impl State {
         let _ = fs::create_dir_all(&copies);
         let mut index = String::new();
         for f in files {
-            let digest = content_hash(f);
-            let small = fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() <= SNAPSHOT_LIMIT);
-            if small {
+            let stamp = stamp(f);
+            let digest = digest(f);
+            if comments::is_checked(f) && f.is_file() && !is_large(f) {
                 let _ = fs::copy(f, copies.join(&digest));
             }
             let rel = f.strip_prefix(root).unwrap_or(f);
-            index.push_str(&format!("{digest}\t{}\n", rel.display()));
+            index.push_str(&format!("{digest}\t{stamp}\t{}\n", rel.display()));
         }
         let _ = fs::write(self.snapshot.join("index"), index);
     }
 
-    pub fn load_snapshot(&self, root: &Path) -> Option<HashMap<PathBuf, String>> {
+    pub fn load_snapshot(&self, root: &Path) -> Option<Snapshot> {
         let index = fs::read_to_string(self.snapshot.join("index")).ok()?;
-        Some(
-            index
-                .lines()
-                .filter_map(|l| l.split_once('\t'))
-                .map(|(digest, rel)| (root.join(rel), digest.to_string()))
-                .collect(),
-        )
+        let files = index
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(digest, rest)| {
+                let (stamp, rel) = rest.split_once('\t').unwrap_or(("", rest));
+                let saved = Saved {
+                    digest: digest.into(),
+                    stamp: stamp.into(),
+                };
+                (root.join(rel), saved)
+            })
+            .collect();
+        Some(Snapshot { files })
     }
 
     pub fn open_window(&self, id: &str, root: &Path, files: &[PathBuf]) {

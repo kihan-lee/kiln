@@ -298,6 +298,7 @@ Claude Code (`~/.claude/settings.json`):
 - A failure blocks the reply from ending and hands the last 40 lines of output back to the model. Per project, kiln stops at the first command that fails.
 - After blocking three times in a row in one session, kiln stops blocking and tells the user.
 - State lives in `~/.local/state/kiln`. Anything older than 14 days is deleted when a session starts.
+- Of the files that were already modified or untracked, kiln copies only the types the comment check reads, up to 2 MB each. For everything else it records a hash, and for files over 2 MB just the size and modification time.
 
 ### Log
 
