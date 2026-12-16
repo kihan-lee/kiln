@@ -1574,3 +1574,26 @@ fn rust_checks_block_only_what_is_new() {
     let text = reason(&repo.hook_with("stop", "s", &envs));
     assert!(text.contains("E0308"), "{text}");
 }
+
+#[test]
+fn builds_kept_for_comparison_are_deleted_when_unused() {
+    let repo = Repo::new("oldbuilds", ("README.md", "x\n"));
+    let cache = repo.base.join("cache");
+    let used = |name: &str, days: u64| {
+        let dir = cache.join("kiln").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let file = fs::File::create(dir.join("used")).unwrap();
+        let age = std::time::Duration::from_secs(days * 24 * 60 * 60);
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        dir
+    };
+    let (old, recent, other) = (
+        used("clippy-old", 15),
+        used("clippy-recent", 13),
+        used("kubeconform", 15),
+    );
+    repo.hook_with("start", "s", &[("XDG_CACHE_HOME", cache.as_path())]);
+    assert!(!old.exists());
+    assert!(recent.exists() && other.exists());
+}

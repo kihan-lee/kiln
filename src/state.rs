@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024;
-const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+pub const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 pub const LOG_FILE: &str = "log.jsonl";
 
 pub fn hash_bytes(parts: &[&[u8]]) -> String {

@@ -676,6 +676,7 @@ fn hook(mode: &str) -> ExitCode {
     match mode {
         "start" => {
             state::clean_old(&base);
+            findings::clean_old_builds();
             tools::update_in_background();
             if let Some(root) = git::toplevel(&cwd) {
                 let state = State::new(base.clone(), session, &root);

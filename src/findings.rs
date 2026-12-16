@@ -9,6 +9,8 @@ use std::process::{Command, Output, Stdio};
 use std::{env, fs};
 
 const SHOWN_LIMIT: usize = 20;
+const BUILDS: &str = "clippy-";
+const USED: &str = "used";
 const INPUT_LIMIT: u64 = 5 * 1024 * 1024;
 const TEXT_INPUTS: [&str; 22] = [
     "rs",
@@ -648,11 +650,11 @@ fn clippy(check: &Check, target: &Target, path: &str) -> Outcome {
     let tree = tree_before(target, is_text_input, false);
     let dir = tree.0.join(relative(target.root, target.dir));
     let key = crate::state::hash(&[&target.root.to_string_lossy()]);
+    let builds = cache_dir().join(format!("{BUILDS}{key}"));
+    let _ = fs::create_dir_all(&builds);
+    let _ = fs::write(builds.join(USED), "");
     let before = command(&argv, &dir, path)
-        .env(
-            "CARGO_TARGET_DIR",
-            cache_dir().join(format!("clippy-{key}")),
-        )
+        .env("CARGO_TARGET_DIR", &builds)
         .output();
     let in_root = Target {
         dir: target.root,
@@ -668,6 +670,18 @@ fn clippy(check: &Check, target: &Target, path: &str) -> Outcome {
         .filter(|f| built || is_compile_error(f) || is_added(&f.file, f.line))
         .collect();
     report(&fresh)
+}
+
+pub fn clean_old_builds() {
+    for entry in fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
+        let is_build = entry.file_name().to_string_lossy().starts_with(BUILDS);
+        let old = fs::metadata(entry.path().join(USED))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().unwrap_or_default() > crate::state::KEEP_FOR);
+        if is_build && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn cache_dir() -> PathBuf {

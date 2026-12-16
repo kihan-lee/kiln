@@ -54,7 +54,7 @@ A version pinned in the project's `.venv` still wins. With no virtualenv, ty can
 
 ruff and ty run whether or not the project configures them. For ruff, ty, yamllint, shellcheck, clang-format, kubeconform, kube-linter, `cargo fmt`, and `cargo clippy`, only violations that weren't there before block. kiln runs the same version of the tool on the code as it was before the change and compares the two results. An error that only moved to another line isn't new. For ruff, kiln feeds it the old version of each changed file. For the rest, kiln makes a temporary copy of the sources with your changes reverted, so ty also catches errors your change causes in files you didn't touch. `--all` has nothing to compare against and reports everything.
 
-For Rust, kiln runs clippy on the old code only when the new code has warnings, and keeps that build in `~/.cache/kiln`, so only the first time is slow. If the old code didn't compile, there's nothing reliable to compare with, so only compile errors that are new and warnings on changed lines block.
+For Rust, kiln runs clippy on the old code only when the new code has warnings, and keeps that build in `~/.cache/kiln`, so only the first time is slow. Builds unused for 14 days are deleted. If the old code didn't compile, there's nothing reliable to compare with, so only compile errors that are new and warnings on changed lines block.
 
 If a tool can't run at all (a broken config, for example), kiln skips it and says so instead of blocking.
 
