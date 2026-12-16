@@ -27,27 +27,40 @@ Where there's no cargo (CI and so on), download a prebuilt binary instead (Linux
 | `kiln hook start`, `kiln hook track`, `kiln hook stop` | Claude Code hooks | What this session changed since it started |
 | `kiln status` | by hand | Which checks run here, and with which tools |
 | `kiln stats` | by hand | Summary of the hook log |
+| `kiln tools [update]` | by hand | Shows the tools kiln installed for itself, or updates them now |
 | `kiln clean [path...]` | by hand | Removes all existing comments and suppressions |
 | `kiln clean --verify [--base <ref>]` | by hand, CI | Whether only comments and docstrings changed since `<ref>` |
 
 ## What gets checked
 
-For each changed file, kiln walks up to the nearest project root and runs only the tools that project is set up for. A project root is a directory with `pyproject.toml`, `Cargo.toml`, `kiln.toml`, `.yamllint` (or `.yamllint.yaml`, `.yamllint.yml`), or a `CMakeLists.txt` that calls `project(`. A nested `CMakeLists.txt` pulled in with `add_subdirectory` has no `project(`, so it belongs to the parent project. None of this depends on a template; it works on any project. If a project has no config, kiln does nothing there.
+For each changed file, kiln walks up to the nearest project root and runs the checks that apply there. A project root is a directory with `pyproject.toml`, `Cargo.toml`, `kiln.toml`, `.yamllint` (or `.yamllint.yaml`, `.yamllint.yml`), or a `CMakeLists.txt` that calls `project(`. A nested `CMakeLists.txt` pulled in with `add_subdirectory` has no `project(`, so it belongs to the parent project. None of this depends on a template; it works on any project. If there's no project root on the way up, kiln uses the repo root, so repos with no config still get checked.
 
-kiln doesn't create virtualenvs or install dependencies. It looks for tools in this order:
+kiln doesn't create virtualenvs or install project dependencies. It looks for ruff, ty, and pytest in this order:
 
 1. The project's `.venv`
 2. The `.venv` of the main git worktree
 3. The active environment (`VIRTUAL_ENV`, or conda's `CONDA_PREFIX`)
-4. ruff only: `PATH` (ruff works the same in any environment; ty and pytest need one with the project's dependencies, so kiln doesn't look for them on `PATH`)
+4. ruff and ty only: kiln's own tools, then `PATH` (pytest needs the project's dependencies, so kiln only runs it from an environment)
+
+### Tools kiln manages
+
+If [uv](https://docs.astral.sh/uv/) is installed, kiln installs ruff, ty, shellcheck, yamllint, clang-format, and pre-commit into `~/.local/share/kiln/tools` the first time each is needed. It never touches the project. Once a day, when a session starts, it updates them to the latest versions in the background. Offline, it keeps using what it has. `KILN_TOOLS=off` turns this off and leaves only `PATH`.
+
+A version pinned in the project's `.venv` still wins. With no virtualenv, ty can't resolve third-party imports, so kiln ignores unresolved-import errors there.
+
+### Only new violations
+
+ruff and ty run whether or not the project configures them, and only violations that weren't there before block. kiln runs the same version of the tool on the code as it was before the change and compares the two results. An error that only moved to another line isn't new. For ty, kiln makes a temporary copy of the sources with your changes reverted, so it also catches errors your change causes in files you didn't touch. `--all` has nothing to compare against and reports everything.
+
+If a tool can't run at all (a broken config, for example), kiln skips it and says so instead of blocking.
 
 If a check is configured but its tool can't be found, kiln skips it, and the hook says so once per session. Run `kiln status` to see which checks run with which tools.
 
 | When | Command | Scope | Hook | check |
 |---|---|---|---|---|
-| `[tool.ruff` | `ruff check` | Changed `.py` files | O | O |
+| Python files | `ruff check` | Changed `.py` files | O | O |
 | `[tool.ruff.format]` | `ruff format --check` | Changed `.py` files | O | O |
-| `[tool.ty` | `ty check` | Whole project | O | O |
+| Python files | `ty check` | Whole project | O | O |
 | `[tool.pytest` | `pytest -q` (plus `-x` in the hook) | Whole project | opt-in | O |
 | `Cargo.toml` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Whole project | O | O |
 | `Cargo.toml` | `cargo test` | Whole project | opt-in | O |
@@ -66,11 +79,11 @@ Whole-project checks (ty, pytest, cargo) only run when that project's code or co
 - Rust: `.rs`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml`
 - CUDA, C, C++ (`.cu`, `.cuh`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`): changing a kernel changes results, so these trigger pytest and the cargo checks. They don't trigger ty.
 
-clang-format only runs when the project root has a `.clang-format` (or `_clang-format`), and kiln finds it on `PATH`.
+clang-format only runs when the project root has a `.clang-format` (or `_clang-format`).
 
 ### Kubernetes
 
-yamllint, shellcheck, kubeconform, kube-linter, helm, and kubectl (or kustomize) are found on `PATH`. kiln never talks to a cluster. kubeconform only hits the network the first time it fetches a schema, and caches it in `~/.cache/kiln/kubeconform`.
+kubeconform, kube-linter, helm, and kubectl (or kustomize) are found on `PATH`. kiln never talks to a cluster. kubeconform only hits the network the first time it fetches a schema, and caches it in `~/.cache/kiln/kubeconform`.
 
 For each changed file, kiln decides what to render:
 

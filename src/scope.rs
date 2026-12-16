@@ -12,7 +12,43 @@ pub enum Baseline<'a> {
     Everything,
 }
 
+pub enum Before {
+    New,
+    Unknown,
+    Content(Vec<u8>),
+}
+
 impl Baseline<'_> {
+    pub fn before(&self, root: &Path, file: &Path) -> Before {
+        let at =
+            |revision: &str| git::show(root, revision, file).map_or(Before::New, Before::Content);
+        match self {
+            Baseline::Session { state, snapshot } => match snapshot.digest(file) {
+                Some("missing") => Before::New,
+                Some(digest) => state
+                    .snapshot_copy(digest)
+                    .and_then(|copy| std::fs::read(copy).ok())
+                    .map_or(Before::Unknown, Before::Content),
+                None => at("HEAD"),
+            },
+            Baseline::Index => at("HEAD"),
+            Baseline::Ref(base) => at(base),
+            Baseline::Everything => Before::New,
+        }
+    }
+
+    pub fn deleted(&self, root: &Path) -> Vec<PathBuf> {
+        let list = |scope: &str| {
+            let args = ["diff", "--name-only", "-z", "--diff-filter=D", scope];
+            split_names(root, &git::git(root, &args))
+        };
+        match self {
+            Baseline::Index => list("--cached"),
+            Baseline::Ref(base) => list(base),
+            Baseline::Session { .. } | Baseline::Everything => Vec::new(),
+        }
+    }
+
     pub fn added(&self, root: &Path, file: &Path) -> Option<Vec<usize>> {
         let name = file.to_string_lossy();
         match self {

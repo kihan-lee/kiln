@@ -48,6 +48,32 @@ pub fn dirty_files(root: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
+pub fn show(root: &Path, revision: &str, file: &Path) -> Option<Vec<u8>> {
+    let rel = file.strip_prefix(root).ok()?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("show")
+        .arg(format!("{revision}:{}", rel.display()))
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+pub fn listed_files(root: &Path) -> Vec<PathBuf> {
+    let known = git(root, &["ls-files", "-z", "-co", "--exclude-standard"]);
+    let ignored = git(
+        root,
+        &["ls-files", "-z", "-oi", "--exclude-standard", "--directory"],
+    );
+    known
+        .split('\0')
+        .chain(ignored.split('\0'))
+        .filter(|n| !n.is_empty())
+        .map(|n| root.join(n.trim_end_matches('/')))
+        .collect()
+}
+
 pub fn is_tracked(root: &Path, file: &Path) -> bool {
     let name = file.to_string_lossy();
     !git(root, &["ls-files", "--", &name]).trim().is_empty()

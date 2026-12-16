@@ -27,27 +27,40 @@ cargo가 없는 곳(CI 등)에서는 미리 빌드한 실행 파일을 받는다
 | `kiln hook start`, `kiln hook track`, `kiln hook stop` | Claude Code 훅 | 대화가 시작된 뒤 이 대화가 바꾼 내용 |
 | `kiln status` | 직접 실행 | 지금 위치에서 어떤 검사가 어떤 도구로 도는지 |
 | `kiln stats` | 직접 실행 | 훅 기록 요약 |
+| `kiln tools [update]` | 직접 실행 | kiln이 설치해 쓰는 도구 보기, 바로 최신으로 올리기 |
 | `kiln clean [경로...]` | 직접 실행 | 기존 주석과 검사 끄기 표시를 전부 지움 |
 | `kiln clean --verify [--base <ref>]` | 직접 실행, CI | `<ref>` 뒤로 주석과 설명문만 바뀌었는지 |
 
 ## 검사 내용
 
-바뀐 파일에서 위로 올라가며 가장 가까운 프로젝트 폴더를 찾고, 그 프로젝트에 설정된 도구만 돌린다. 프로젝트 폴더는 `pyproject.toml`, `Cargo.toml`, `kiln.toml`, `.yamllint`(`.yamllint.yaml`, `.yamllint.yml`), 또는 `project(`를 선언한 `CMakeLists.txt`가 있는 곳이다. `add_subdirectory`로 들어가는 하위 `CMakeLists.txt`는 `project(`가 없으므로 상위 프로젝트에 속한다. 템플릿이 아닌 프로젝트에서도 그대로 동작한다. 설정이 없는 프로젝트에서는 아무것도 하지 않는다.
+바뀐 파일에서 위로 올라가며 가장 가까운 프로젝트 폴더를 찾고, 거기에 맞는 검사를 돌린다. 프로젝트 폴더는 `pyproject.toml`, `Cargo.toml`, `kiln.toml`, `.yamllint`(`.yamllint.yaml`, `.yamllint.yml`), 또는 `project(`를 선언한 `CMakeLists.txt`가 있는 곳이다. `add_subdirectory`로 들어가는 하위 `CMakeLists.txt`는 `project(`가 없으므로 상위 프로젝트에 속한다. 템플릿이 아닌 프로젝트에서도 그대로 동작한다. 프로젝트 폴더를 찾지 못하면 저장소 맨 위를 프로젝트로 보므로, 설정이 없는 저장소도 검사한다.
 
-가상환경을 만들거나 의존성을 설치하지 않는다. 도구는 아래 순서로 찾는다.
+프로젝트의 가상환경을 만들거나 의존성을 설치하지 않는다. ruff, ty, pytest는 아래 순서로 찾는다.
 
 1. 프로젝트의 `.venv`
 2. git worktree 본체의 `.venv`
 3. 활성화된 가상환경 (`VIRTUAL_ENV`, conda의 `CONDA_PREFIX`)
-4. ruff만: `PATH` (ruff는 환경과 무관하게 동작한다. ty와 pytest는 프로젝트 의존성이 있는 환경이 필요해서 `PATH`에서 찾지 않는다)
+4. ruff와 ty만: kiln이 관리하는 도구, 그다음 `PATH` (pytest는 프로젝트 의존성이 필요해서 가상환경에 있을 때만 돌린다)
+
+### kiln이 관리하는 도구
+
+[uv](https://docs.astral.sh/uv/)가 있으면 ruff, ty, shellcheck, yamllint, clang-format, pre-commit을 처음 필요할 때 `~/.local/share/kiln/tools`에 설치한다. 프로젝트는 건드리지 않는다. 하루에 한 번, 대화가 시작될 때 뒤에서 최신 버전으로 올린다. 오프라인이면 있던 버전을 계속 쓴다. `KILN_TOOLS=off`면 설치하지 않고 `PATH`에서만 찾는다.
+
+프로젝트 `.venv`에 고정된 버전이 있으면 그것을 먼저 쓴다. 가상환경이 없으면 ty가 외부 패키지를 찾지 못하므로 import를 찾지 못했다는 오류는 무시한다.
+
+### 새로 생긴 위반만
+
+ruff와 ty는 프로젝트에 설정이 없어도 돌고, 전에 없던 위반만 막는다. 바꾸기 전 코드에도 같은 버전의 도구를 돌려 두 결과를 비교한다. 줄만 옮겨진 오류는 새 위반이 아니다. ty는 이번 변경만 되돌린 임시 사본을 만들어 비교하므로, 고치지 않은 파일에 생긴 오류도 잡는다. `--all`은 비교할 대상이 없어 전부 보고한다.
+
+도구가 아예 돌지 못하면(설정 파일 오류 등) 막지 않고 건너뛴 뒤 알린다.
 
 설정은 있는데 도구를 못 찾으면 그 검사는 건너뛰고, 훅에서는 대화마다 한 번 알린다. `kiln status`로 어떤 검사가 어떤 도구로 도는지 확인한다.
 
 | 조건 | 명령 | 범위 | 훅 | check |
 |---|---|---|---|---|
-| `[tool.ruff` | `ruff check` | 바뀐 `.py` 파일 | O | O |
+| 파이썬 파일 | `ruff check` | 바뀐 `.py` 파일 | O | O |
 | `[tool.ruff.format]` | `ruff format --check` | 바뀐 `.py` 파일 | O | O |
-| `[tool.ty` | `ty check` | 프로젝트 전체 | O | O |
+| 파이썬 파일 | `ty check` | 프로젝트 전체 | O | O |
 | `[tool.pytest` | `pytest -q` (훅에서는 `-x` 추가) | 프로젝트 전체 | 설정 시 | O |
 | `Cargo.toml` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | 프로젝트 전체 | O | O |
 | `Cargo.toml` | `cargo test` | 프로젝트 전체 | 설정 시 | O |
@@ -66,11 +79,11 @@ cargo가 없는 곳(CI 등)에서는 미리 빌드한 실행 파일을 받는다
 - Rust: `.rs`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain.toml`
 - CUDA, C, C++ (`.cu`, `.cuh`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`): 커널을 고치면 결과가 달라지므로 pytest와 cargo 검사를 돌린다. ty는 돌리지 않는다.
 
-clang-format은 프로젝트 폴더에 `.clang-format`(또는 `_clang-format`)이 있을 때만 돌고, `PATH`에서 찾는다.
+clang-format은 프로젝트 폴더에 `.clang-format`(또는 `_clang-format`)이 있을 때만 돈다.
 
 ### Kubernetes
 
-yamllint, shellcheck, kubeconform, kube-linter, helm, kubectl(또는 kustomize)은 `PATH`에서 찾는다. 클러스터에는 접속하지 않는다. kubeconform은 스키마를 처음 받을 때만 네트워크를 쓰고 `~/.cache/kiln/kubeconform`에 저장한다.
+kubeconform, kube-linter, helm, kubectl(또는 kustomize)은 `PATH`에서 찾는다. 클러스터에는 접속하지 않는다. kubeconform은 스키마를 처음 받을 때만 네트워크를 쓰고 `~/.cache/kiln/kubeconform`에 저장한다.
 
 바뀐 파일마다 무엇을 그릴지 정한다.
 

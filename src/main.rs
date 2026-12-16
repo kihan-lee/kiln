@@ -4,11 +4,13 @@ mod comments;
 mod commit_msg;
 mod config;
 mod docs;
+mod findings;
 mod git;
 mod k8s;
 mod scope;
 mod state;
 mod stats;
+mod tools;
 
 use checks::{Outcome, Tests};
 use comments::Kind;
@@ -23,7 +25,6 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 const MAX_BLOCKS: u32 = 3;
-const TAIL_LINES: usize = 40;
 const FINDING_LIMIT: usize = 20;
 const USAGE: &str = "사용:
   kiln check --staged        커밋할 내용 검사 (pre-commit)
@@ -33,6 +34,7 @@ const USAGE: &str = "사용:
   kiln hook start|track|stop Claude Code 훅
   kiln status                이 위치에서 어떤 검사가 도는지 보기
   kiln stats                 훅 기록 요약
+  kiln tools [update]        kiln이 설치해 쓰는 도구 보기, 최신으로 올리기
   kiln clean [경로...]       기존 주석과 검사 끄기 표시를 전부 지움 (코드가 같은지 확인)
   kiln clean --verify [--base <ref>]  <ref> 이후 주석 말고 코드가 바뀐 파일이 없는지 확인";
 
@@ -112,12 +114,7 @@ fn evaluate(
             .skipped
             .push(format!("설정 파일 오류로 무시함 ({error})"));
     }
-    for dir in checks::projects(root, files) {
-        let inside: Vec<PathBuf> = files
-            .iter()
-            .filter(|f| f.starts_with(&dir))
-            .cloned()
-            .collect();
+    for (dir, inside) in checks::projects(root, files) {
         if let Some(allowed) = docs_rule(&dir, root, &main_root, &config) {
             if hook {
                 report.rules.extend(docs::rule_files(&dir, &inside));
@@ -173,20 +170,39 @@ fn evaluate(
                 .push(format!("직접 정한 검사 설정 오류로 무시함 ({error})")),
         }
         for check in to_run {
-            match checks::run(&check, &dir, &path, TAIL_LINES) {
+            let target = findings::Target {
+                root,
+                dir: &dir,
+                files: &inside,
+                baseline,
+            };
+            let outcome = findings::run(&check, &target, &path)
+                .unwrap_or_else(|| checks::run(&check, &dir, &path));
+            match outcome {
                 Outcome::Passed => {}
                 Outcome::Missing => {
                     report
                         .skipped
                         .push(format!("{} ({}에서 실행 불가)", check.name, dir.display()))
                 }
-                Outcome::Failed(tail) => {
+                Outcome::Skipped(error) => {
+                    let reason = error.lines().last().unwrap_or_default().trim();
+                    report.skipped.push(format!(
+                        "{} ({}에서 실행 오류: {reason})",
+                        check.name,
+                        dir.display()
+                    ));
+                }
+                Outcome::Failed {
+                    count,
+                    report: text,
+                } => {
                     let shown = check.shown.replace(&format!("{}/", dir.display()), "");
                     report.failures.push(Failure {
                         project: dir.clone(),
                         check: check.name.clone(),
-                        count: 1,
-                        report: format!("{}$ {shown}\n{tail}", dir.display()),
+                        count,
+                        report: format!("{}$ {shown}\n{text}", dir.display()),
                     });
                     break;
                 }
@@ -278,16 +294,8 @@ fn status() -> ExitCode {
         (Some(source), None) => println!("설정 파일: {}", source.display()),
         (None, None) => println!("설정 파일: 없음 ({})", Config::path().display()),
     }
-    let Some(dir) = cwd
-        .ancestors()
-        .take_while(|d| d.starts_with(&root))
-        .find(|d| checks::is_project(d))
-    else {
-        println!(
-            "pyproject.toml, Cargo.toml, CMakeLists.txt, kiln.toml, .yamllint가 없어 돌릴 검사가 없습니다"
-        );
-        return ExitCode::SUCCESS;
-    };
+    let dir = checks::nearest_project(&root, &cwd.join("file"));
+    let dir = dir.as_path();
     let main_root = git::main_worktree(&root);
     println!("프로젝트: {}", dir.display());
     let (on, source) = comment_rule(dir, &root, &main_root, &config);
@@ -663,6 +671,7 @@ fn hook(mode: &str) -> ExitCode {
     match mode {
         "start" => {
             state::clean_old(&base);
+            tools::update_in_background();
             if let Some(root) = git::toplevel(&cwd) {
                 let state = State::new(base.clone(), session, &root);
                 state.save_snapshot(&root, &git::dirty_files(&root));
@@ -756,6 +765,21 @@ fn marks(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn manage_tools(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        None => {}
+        Some("update") => {
+            if let Err(error) = tools::update(&checks::search_path()) {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Some(_) => return usage(),
+    }
+    tools::print();
+    ExitCode::SUCCESS
+}
+
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
@@ -775,6 +799,7 @@ fn main() -> ExitCode {
         }
         Some("marks") => marks(rest),
         Some("status") => status(),
+        Some("tools") => manage_tools(rest),
         Some("--version") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

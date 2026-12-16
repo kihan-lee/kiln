@@ -55,6 +55,7 @@ impl Repo {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_kiln"));
         cmd.env("XDG_STATE_HOME", &self.state)
             .env("XDG_CONFIG_HOME", self.base.join("config"))
+            .env("KILN_TOOLS", "off")
             .env_remove("VIRTUAL_ENV")
             .env_remove("CONDA_PREFIX");
         cmd
@@ -663,7 +664,7 @@ fn cmake_project_root_is_the_one_that_declares_project() {
 }
 
 #[test]
-fn ruff_is_found_on_path_but_ty_needs_an_environment() {
+fn ruff_and_ty_are_found_on_path_and_an_active_environment_wins() {
     let repo = Repo::new(
         "path",
         (
@@ -679,23 +680,150 @@ fn ruff_is_found_on_path_but_ty_needs_an_environment() {
     let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
     repo.hook_with("start", "s", &envs);
     repo.write("a.py", "x = 1\n");
-    let out = repo.hook_with("stop", "s", &envs);
-    let text = reason(&out);
+    let text = reason(&repo.hook_with("stop", "s", &envs));
     assert!(text.contains("ruff 실패"), "{text}");
+
+    fs::remove_file(bin.join("ruff")).unwrap();
+    repo.write("a.py", "x = 2\n");
+    let out = repo.hook_with("stop", "s", &envs);
+    assert!(reason(&out).contains("ty 실패"));
     let note = out.unwrap()["systemMessage"].to_string();
-    assert!(note.contains("ty"), "{note}");
+    assert!(note.contains("ruff"), "{note}");
 
     let venv = repo.base.join("active-env");
     fake_tool(&venv.join("bin"), "ty", "활성 환경의 ty 실패");
-    fs::remove_file(bin.join("ruff")).unwrap();
     let envs = [
         ("PATH", Path::new(&path)),
         ("HOME", home.as_path()),
         ("VIRTUAL_ENV", venv.as_path()),
     ];
-    repo.write("a.py", "x = 2\n");
+    repo.write("a.py", "x = 3\n");
     let text = reason(&repo.hook_with("stop", "s", &envs));
     assert!(text.contains("활성 환경의 ty 실패"), "{text}");
+}
+
+const RUFF: &str = r#"
+args = [a for a in sys.argv[1:] if a == "-" or not a.startswith("-")]
+found = []
+def scan(name, text):
+    for n, line in enumerate(text.splitlines(), 1):
+        if "BAD" in line:
+            found.append({"filename": os.path.abspath(name), "code": "X1", "message": "bad name", "location": {"row": n, "column": 1}})
+if args[-1] == "-":
+    scan(args[1], sys.stdin.read())
+else:
+    for name in args[1:]:
+        scan(name, open(name).read())
+print(json.dumps(found))
+sys.exit(1 if found else 0)
+"#;
+
+const TY: &str = r#"
+sources = {p: open(p).read() for p in sorted(glob.glob("**/*.py", recursive=True))}
+defined = " ".join(sources.values())
+found = 0
+for name, text in sources.items():
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith("use ") and "def " + line[4:] + "()" not in defined:
+            print(f"{name}:{n}:1: error[missing] No {line[4:]}")
+            found += 1
+        if line.startswith("import "):
+            print(f"{name}:{n}:1: error[unresolved-import] {line}")
+            found += 1
+sys.exit(1 if found else 0)
+"#;
+
+fn python_tool(dir: &Path, name: &str, body: &str) {
+    let script = dir.join(format!("{name}.py"));
+    script_tool(
+        dir,
+        name,
+        &format!("exec python3 -I {} \"$@\"", script.display()),
+    );
+    fs::write(script, format!("import glob, json, os, sys\n{body}")).unwrap();
+}
+
+fn with_tools(repo: &Repo) -> String {
+    let bin = repo.base.join("bin");
+    python_tool(&bin, "ruff", RUFF);
+    python_tool(&bin, "ty", TY);
+    format!("{}:/usr/bin:/bin", bin.display())
+}
+
+#[test]
+fn lint_blocks_only_findings_that_are_new_even_without_any_settings() {
+    let repo = Repo::new("newlint", ("README.md", "x\n"));
+    let path = with_tools(&repo);
+    let home = repo.base.join("home");
+    let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
+    repo.write("a.py", "BAD = 1\n");
+    repo.commit();
+    repo.write("a.py", "BAD = 1\nBAD = 2\n");
+    repo.hook_with("start", "s", &envs);
+
+    repo.write("a.py", "ok = 0\nBAD = 1\nBAD = 2\n");
+    assert_eq!(repo.hook_with("stop", "s", &envs), None);
+
+    repo.write("a.py", "ok = 0\nBAD = 3\nBAD = 1\nBAD = 2\n");
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert!(text.contains("a.py:2: X1 bad name"), "{text}");
+    assert!(!text.contains("a.py:3"), "{text}");
+
+    let out = repo
+        .command()
+        .args(["check", "--base", "HEAD"])
+        .env("PATH", &path)
+        .env("HOME", &home)
+        .current_dir(&repo.root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "{text}");
+    assert_eq!(text.matches("X1").count(), 2, "{text}");
+}
+
+#[test]
+fn type_errors_caused_in_other_files_block_but_old_ones_and_missing_imports_do_not() {
+    let repo = Repo::new("newtypes", PY);
+    let path = with_tools(&repo);
+    let home = repo.base.join("home");
+    let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
+    repo.write("a.py", "def f(): ...\n");
+    repo.write("b.py", "import absent\nuse f\nuse old\n");
+    repo.commit();
+    repo.hook_with("start", "s", &envs);
+
+    repo.write("a.py", "def f(): ...\ndef g(): ...\n");
+    assert_eq!(repo.hook_with("stop", "s", &envs), None);
+
+    repo.write("a.py", "def g(): ...\n");
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert!(text.contains("b.py:2: missing No f"), "{text}");
+    assert!(!text.contains("No old"), "{text}");
+    assert!(!text.contains("absent"), "{text}");
+
+    fs::remove_file(repo.root.join("a.py")).unwrap();
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert!(text.contains("b.py:2: missing No f"), "{text}");
+}
+
+#[test]
+fn a_crashing_tool_is_reported_without_blocking() {
+    let repo = Repo::new("crash", PY);
+    let path = with_tools(&repo);
+    let home = repo.base.join("home");
+    let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
+    script_tool(
+        &repo.base.join("bin"),
+        "ty",
+        "echo '설정을 읽지 못함' >&2; exit 2",
+    );
+    repo.hook_with("start", "s", &envs);
+    repo.write("a.py", "x = 1\n");
+    let out = repo.hook_with("stop", "s", &envs);
+    assert!(!blocked(&out));
+    let note = out.unwrap()["systemMessage"].to_string();
+    assert!(note.contains("설정을 읽지 못함"), "{note}");
 }
 
 fn script_tool(dir: &Path, name: &str, body: &str) {

@@ -1,4 +1,5 @@
-use crate::checks::{check, find_on_path, Check};
+use crate::checks::{check, Check};
+use crate::tools;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -181,7 +182,7 @@ pub fn plan(
             .map(|f| rel(dir, f))
             .collect()
     };
-    let found = |name: &str| find_on_path(name, path).map(|p| p.to_string_lossy().into_owned());
+    let found = |name: &str| tools::find(name, path).map(|p| p.to_string_lossy().into_owned());
 
     if has(dir, &YAMLLINT) {
         let yaml = existing(&YAML);

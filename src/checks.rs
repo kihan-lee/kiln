@@ -1,9 +1,19 @@
+use crate::tools;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[derive(Clone, Copy)]
+pub enum Scan {
+    Exit,
+    Lint,
+    Format,
+    Types { env_known: bool },
+}
+
 pub struct Check {
+    pub scan: Scan,
     pub name: String,
     pub tool: String,
     pub shown: String,
@@ -12,9 +22,22 @@ pub struct Check {
 
 pub enum Outcome {
     Passed,
-    Failed(String),
+    Failed { count: usize, report: String },
+    Skipped(String),
     Missing,
 }
+
+impl Outcome {
+    pub fn failed(text: String) -> Self {
+        let lines: Vec<&str> = text.trim().lines().collect();
+        Outcome::Failed {
+            count: 1,
+            report: lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n"),
+        }
+    }
+}
+
+const TAIL_LINES: usize = 40;
 
 fn cmake_project(dir: &Path) -> bool {
     fs::read_to_string(dir.join("CMakeLists.txt"))
@@ -35,28 +58,36 @@ pub fn is_project(dir: &Path) -> bool {
         || cmake_project(dir)
 }
 
-pub fn projects(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+pub fn nearest_project(root: &Path, file: &Path) -> PathBuf {
+    file.ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .find(|d| is_project(d))
+        .unwrap_or(root)
+        .to_path_buf()
+}
+
+pub fn projects(root: &Path, files: &[PathBuf]) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut found: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
     for f in files {
-        for dir in f.ancestors().skip(1) {
-            if is_project(dir) {
-                if !found.iter().any(|d| d == dir) {
-                    found.push(dir.to_path_buf());
-                }
-                break;
-            }
-            if dir == root {
-                break;
-            }
+        let dir = nearest_project(root, f);
+        match found.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, inside)) => inside.push(f.clone()),
+            None => found.push((dir, vec![f.clone()])),
         }
     }
     found
 }
 
+fn has_python(dir: &Path) -> bool {
+    !crate::git::git(dir, &["ls-files", "--", "*.py"]).is_empty()
+}
+
 pub fn search_path() -> String {
     let home = env::var("HOME").unwrap_or_default();
     format!(
-        "{home}/.cargo/bin:{home}/.local/bin:{}",
+        "{}:{home}/.cargo/bin:{home}/.local/bin:{}",
+        tools::bin_dir().display(),
         env::var("PATH").unwrap_or_default()
     )
 }
@@ -83,6 +114,7 @@ pub fn find_on_path(name: &str, path: &str) -> Option<PathBuf> {
 
 pub fn check(name: &str, argv: Vec<String>) -> Check {
     Check {
+        scan: Scan::Exit,
         name: name.into(),
         tool: argv[0].clone(),
         shown: argv.join(" "),
@@ -141,7 +173,8 @@ pub fn plan(
             .filter_map(|f| f.strip_prefix(dir).ok())
             .map(text)
             .collect(),
-        None => vec![".".into()],
+        None if has_python(dir) => vec![".".into()],
+        None => Vec::new(),
     };
     let touches = |exts: &[&str], names: &[&str]| match files {
         None => true,
@@ -166,34 +199,54 @@ pub fn plan(
             "rust-toolchain.toml",
         ],
     );
-    if py.contains("[tool.ruff") && !sources.is_empty() {
+    if !sources.is_empty() {
         let ruff = tool("ruff")
             .map(|(bin, _)| bin)
-            .or_else(|| find_on_path("ruff", path).map(|p| text(&p)));
+            .or_else(|| tools::find("ruff", path).map(|p| text(&p)));
         match ruff {
             Some(ruff) => {
                 let mut lint = vec![ruff.clone(), "check".into(), "--force-exclude".into()];
                 lint.extend(sources.iter().cloned());
-                checks.push(check("ruff check", lint));
+                checks.push(Check {
+                    scan: Scan::Lint,
+                    ..check("ruff check", lint)
+                });
                 if py.contains("[tool.ruff.format]") {
                     let mut format = vec![ruff, "format".into(), "--check".into()];
                     format.push("--force-exclude".into());
                     format.extend(sources.iter().cloned());
-                    checks.push(check("ruff format", format));
+                    checks.push(Check {
+                        scan: Scan::Format,
+                        ..check("ruff format", format)
+                    });
                 }
             }
-            None => missing.push("ruff".into()),
+            None if py.contains("[tool.ruff") => missing.push("ruff".into()),
+            None => {}
         }
     }
-    if py.contains("[tool.ty") && py_changed {
-        match tool("ty") {
+    if py_changed && (files.is_some() || has_python(dir)) {
+        let environment = || {
+            venvs
+                .iter()
+                .find(|v| v.join("bin/python").exists())
+                .map(|v| text(v))
+        };
+        let ty = tool("ty")
+            .map(|(bin, venv)| (bin, Some(venv)))
+            .or_else(|| tools::find("ty", path).map(|p| (text(&p), environment())));
+        match ty {
             Some((ty, venv)) => {
-                checks.push(check(
-                    "ty",
-                    vec![ty, "check".into(), "--python".into(), venv],
-                ));
+                let env_known = venv.is_some();
+                let mut argv = vec![ty, "check".into()];
+                argv.extend(venv.into_iter().flat_map(|v| ["--python".into(), v]));
+                checks.push(Check {
+                    scan: Scan::Types { env_known },
+                    ..check("ty", argv)
+                });
             }
-            None => missing.push("ty".into()),
+            None if py.contains("[tool.ty") => missing.push("ty".into()),
+            None => {}
         }
     }
     if tests != Tests::Skip && (py_changed || native_changed) && py.contains("[tool.pytest") {
@@ -238,7 +291,7 @@ pub fn plan(
             }
         };
         if !native.is_empty() {
-            match find_on_path("clang-format", path) {
+            match tools::find("clang-format", path) {
                 Some(bin) => {
                     let mut argv = vec![text(&bin), "--dry-run".into(), "--Werror".into()];
                     argv.extend(native);
@@ -269,7 +322,7 @@ pub fn plan(
     Plan { checks, missing }
 }
 
-pub fn run(check: &Check, dir: &Path, path: &str, tail_lines: usize) -> Outcome {
+pub fn run(check: &Check, dir: &Path, path: &str) -> Outcome {
     let Ok(out) = Command::new(&check.argv[0])
         .args(&check.argv[1..])
         .env("PATH", path)
@@ -288,6 +341,5 @@ pub fn run(check: &Check, dir: &Path, path: &str, tail_lines: usize) -> Outcome 
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let lines: Vec<&str> = text.trim().lines().collect();
-    Outcome::Failed(lines[lines.len().saturating_sub(tail_lines)..].join("\n"))
+    Outcome::failed(text)
 }
