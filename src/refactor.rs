@@ -45,6 +45,11 @@ struct TestResult {
     failed: BTreeSet<String>,
 }
 
+fn is_test_id(name: &str) -> bool {
+    let file = name.split("::").next().unwrap_or(name);
+    file.ends_with(".py") && !file.contains(char::is_whitespace)
+}
+
 fn parse_tests(text: &str) -> Option<TestResult> {
     let mut result = TestResult::default();
     for line in text.lines() {
@@ -57,7 +62,9 @@ fn parse_tests(text: &str) -> Option<TestResult> {
             _ => continue,
         };
         let name = name.split(" - ").next().unwrap_or(name);
-        names.insert(name.trim().to_string());
+        if is_test_id(name) {
+            names.insert(name.to_string());
+        }
     }
     (!result.passed.is_empty()).then_some(result)
 }
@@ -130,7 +137,7 @@ impl Project {
         let check = self.tests.as_ref()?;
         let out = Command::new(&check.argv[0])
             .args(&check.argv[1..])
-            .args(["-rpfE", "-p", "no:cacheprovider"])
+            .args(["-rpfE", "--show-capture=no", "-p", "no:cacheprovider"])
             .env("PATH", &self.path)
             .env("NO_COLOR", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -564,16 +571,26 @@ mod tests {
     }
 
     #[test]
+    fn log_lines_are_not_tests() {
+        let text = "PASSED a.py::t[x y]\nERROR    app.ad:ad.py:172 failed id=1\nERROR app.ad:ad.py:172 failed\nERROR something broke\n";
+        let result = parse_tests(text).unwrap();
+        assert!(result.passed.contains("a.py::t[x y]"));
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+    }
+
+    #[test]
     fn old_failures_are_allowed_but_new_ones_and_lost_tests_are_not() {
         let worse = |now: &str| {
-            let before = parse_tests("PASSED a::p\nPASSED a::q\nFAILED a::x - y").unwrap();
+            let before = parse_tests("PASSED a.py::p\nPASSED a.py::q\nFAILED a.py::x - y").unwrap();
             worse_tests(&before, parse_tests(now)).is_err()
         };
-        assert!(!worse("PASSED a::p\nPASSED a::q\nFAILED a::x - z"));
-        assert!(!worse("PASSED a::p\nPASSED a::q\nPASSED a::x"));
-        assert!(worse("PASSED a::p\nPASSED a::other\nFAILED a::x - y"));
-        assert!(worse("PASSED a::p\nFAILED a::q\nFAILED a::x - y"));
-        assert!(worse("ERROR a"));
+        assert!(!worse("PASSED a.py::p\nPASSED a.py::q\nFAILED a.py::x - z"));
+        assert!(!worse("PASSED a.py::p\nPASSED a.py::q\nPASSED a.py::x"));
+        assert!(worse(
+            "PASSED a.py::p\nPASSED a.py::other\nFAILED a.py::x - y"
+        ));
+        assert!(worse("PASSED a.py::p\nFAILED a.py::q\nFAILED a.py::x - y"));
+        assert!(worse("ERROR a.py"));
     }
 
     #[test]
