@@ -15,20 +15,24 @@ const MANAGED: [(&str, &str); 6] = [
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
-fn dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     env::var("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/share")
         })
-        .join("kiln/tools")
+        .join("kiln")
+}
+
+fn dir() -> PathBuf {
+    data_dir().join("tools")
 }
 
 pub fn bin_dir() -> PathBuf {
     dir().join("bin")
 }
 
-fn enabled() -> bool {
+pub fn enabled() -> bool {
     env::var("KILN_TOOLS").map_or(true, |v| v != "off")
 }
 

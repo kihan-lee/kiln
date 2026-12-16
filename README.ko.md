@@ -27,6 +27,7 @@ cargo가 없는 곳(CI 등)에서는 미리 빌드한 실행 파일을 받는다
 | `kiln hook start`, `kiln hook track`, `kiln hook stop` | Claude Code 훅 | 대화가 시작된 뒤 이 대화가 바꾼 내용 |
 | `kiln status` | 직접 실행 | 지금 위치에서 어떤 검사가 어떤 도구로 도는지 |
 | `kiln stats` | 직접 실행 | 훅 기록 요약 |
+| `kiln install`, `kiln uninstall` | 직접 실행 | 모든 저장소에서 커밋할 때 검사하기, 풀기 |
 | `kiln refactor [경로...]` | 직접 실행 | 기존 ruff, ty 오류를 Claude로 고치고 검사를 통과한 것만 남김 |
 | `kiln tools [update]` | 직접 실행 | kiln이 설치해 쓰는 도구 보기, 바로 최신으로 올리기 |
 | `kiln clean [경로...]` | 직접 실행 | 기존 주석과 검사 끄기 표시를 전부 지움 |
@@ -81,6 +82,21 @@ ruff와 ty는 프로젝트에 설정이 없어도 돌고, 전에 없던 위반�
 - CUDA, C, C++ (`.cu`, `.cuh`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`): 커널을 고치면 결과가 달라지므로 pytest와 cargo 검사를 돌린다. ty는 돌리지 않는다.
 
 clang-format은 프로젝트 폴더에 `.clang-format`(또는 `_clang-format`)이 있을 때만 돈다.
+
+### 모든 저장소의 커밋 검사 (install)
+
+컴퓨터마다 한 번 `kiln install`을 실행한다. 그 뒤로는 어느 저장소에서든 `git commit`을 하면 다음이 차례로 돈다.
+
+1. kiln이 커밋할 내용을 검사하고 새로 생긴 위반만 막는다. Claude Code 훅과 같은 검사라서, 테스트는 프로젝트에서 켰을 때만 돈다.
+2. 저장소에 `.pre-commit-config.yaml`이 있으면 거기 적힌 훅 종류(`default_install_hook_types`)에 맞춰 kiln이 pre-commit을 실행한다. `pre-commit install`은 하지 않아도 된다.
+3. 저장소에 원래 있던 `.git/hooks`의 훅도 그대로 돈다.
+
+git 전역 설정 `core.hooksPath`를 `~/.local/share/kiln/git-hooks`로 바꾸는 방식이다. 이미 다른 곳으로 설정돼 있으면 건드리지 않고 멈춘다. `kiln uninstall`로 되돌린다.
+
+- pre-commit 설정이 이미 `kiln check`를 부르면 kiln이 따로 한 번 더 검사하지 않는다. 병합을 마무리하는 커밋에서는 남의 변경이 섞여 있으므로 kiln 검사를 건너뛴다.
+- 저장소가 자기 `core.hooksPath`를 정해 두었으면(husky 등) 그것이 우선이라 kiln이 돌지 않는다. `kiln status`로 확인한다.
+- 커밋 메시지 형식은 pre-commit 설정에서 kiln의 메시지 검사를 켠 저장소에서만 본다.
+- `git commit --no-verify`는 평소처럼 pre-commit과 commit-msg 훅을 건너뛴다.
 
 ### 기존 오류 고치기 (refactor)
 

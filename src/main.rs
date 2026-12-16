@@ -6,6 +6,7 @@ mod config;
 mod docs;
 mod findings;
 mod git;
+mod githooks;
 mod k8s;
 mod refactor;
 mod scope;
@@ -31,6 +32,7 @@ const USAGE: &str = "사용:
   kiln check --staged        커밋할 내용 검사 (pre-commit)
   kiln check --base <ref>    <ref>와 갈라진 뒤 바뀐 내용 검사 (CI)
   kiln check --all           프로젝트 전체 검사 (기존 주석은 목록만 보여 줌)
+  kiln install | uninstall   모든 저장소의 커밋에 kiln 걸기, 풀기
   kiln commit-msg <file>     커밋 메시지 형식 검사 (commit-msg)
   kiln hook start|track|stop Claude Code 훅
   kiln status                이 위치에서 어떤 검사가 도는지 보기
@@ -291,6 +293,7 @@ fn status() -> ExitCode {
     };
     let config = Config::load();
     println!("저장소: {}", root.display());
+    println!("커밋할 때 검사: {}", githooks::state(&root));
     match (&config.source, &config.error) {
         (_, Some(error)) => println!("설정 파일: 오류, 무시함 ({error})"),
         (Some(source), None) => println!("설정 파일: {}", source.display()),
@@ -720,7 +723,15 @@ fn check(args: &[String]) -> ExitCode {
         Some("--all") => (scope::tracked_files(&root), Baseline::Everything, true),
         _ => return usage(),
     };
-    let report = evaluate(&root, &files, whole, &baseline, false);
+    finish(&evaluate(&root, &files, whole, &baseline, false))
+}
+
+fn check_commit(root: &Path) -> bool {
+    let files = scope::staged_files(root);
+    finish(&evaluate(root, &files, false, &Baseline::Index, true)) == ExitCode::SUCCESS
+}
+
+fn finish(report: &Report) -> ExitCode {
     for note in &report.skipped {
         eprintln!("kiln: 건너뜀: {note}");
     }
@@ -793,6 +804,9 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => check(rest),
         Some("clean") => clean::run(rest),
+        Some("install") => githooks::install(),
+        Some("uninstall") => githooks::uninstall(),
+        Some("git-hook") => githooks::run(rest),
         Some("refactor") => refactor::run(rest),
         Some("commit-msg") => commit_msg(rest),
         Some("hook") => hook(rest.first().map_or("", String::as_str)),

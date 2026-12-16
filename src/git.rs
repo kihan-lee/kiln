@@ -1,6 +1,24 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const HOOK_VARS: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_PREFIX",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_EXEC_PATH",
+];
+
+pub fn forget_hook_repo(cmd: &mut Command) -> &mut Command {
+    for var in HOOK_VARS {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> String {
     Command::new("git")
         .arg("-C")

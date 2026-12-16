@@ -85,11 +85,15 @@ fn has_python(dir: &Path) -> bool {
 
 pub fn search_path() -> String {
     let home = env::var("HOME").unwrap_or_default();
-    format!(
-        "{}:{home}/.cargo/bin:{home}/.local/bin:{}",
-        tools::bin_dir().display(),
+    let path = format!(
+        "{home}/.cargo/bin:{home}/.local/bin:{}",
         env::var("PATH").unwrap_or_default()
-    )
+    );
+    if tools::enabled() {
+        format!("{}:{path}", tools::bin_dir().display())
+    } else {
+        path
+    }
 }
 
 pub fn environments(dir: &Path, root: &Path, main_root: &Path) -> Vec<PathBuf> {
@@ -323,7 +327,8 @@ pub fn plan(
 }
 
 pub fn run(check: &Check, dir: &Path, path: &str) -> Outcome {
-    let Ok(out) = Command::new(&check.argv[0])
+    let mut cmd = Command::new(&check.argv[0]);
+    let Ok(out) = crate::git::forget_hook_repo(&mut cmd)
         .args(&check.argv[1..])
         .env("PATH", path)
         .env("TERM", "dumb")

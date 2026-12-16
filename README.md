@@ -27,6 +27,7 @@ Where there's no cargo (CI and so on), download a prebuilt binary instead (Linux
 | `kiln hook start`, `kiln hook track`, `kiln hook stop` | Claude Code hooks | What this session changed since it started |
 | `kiln status` | by hand | Which checks run here, and with which tools |
 | `kiln stats` | by hand | Summary of the hook log |
+| `kiln install`, `kiln uninstall` | by hand | Turns on commit checks in every repo, or turns them off |
 | `kiln refactor [path...]` | by hand | Fixes existing ruff and ty errors with Claude, keeping only changes that pass |
 | `kiln tools [update]` | by hand | Shows the tools kiln installed for itself, or updates them now |
 | `kiln clean [path...]` | by hand | Removes all existing comments and suppressions |
@@ -81,6 +82,21 @@ Whole-project checks (ty, pytest, cargo) only run when that project's code or co
 - CUDA, C, C++ (`.cu`, `.cuh`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`): changing a kernel changes results, so these trigger pytest and the cargo checks. They don't trigger ty.
 
 clang-format only runs when the project root has a `.clang-format` (or `_clang-format`).
+
+### Commits in every repo (install)
+
+Run `kiln install` once per machine. After that, `git commit` in any repo does the following, in order:
+
+1. kiln checks what you're about to commit, blocking only new violations. The same checks run as in the Claude Code hook, so tests stay off unless the project turns them on.
+2. If the repo has a `.pre-commit-config.yaml`, kiln runs pre-commit for the hook types it lists (`default_install_hook_types`). You don't need `pre-commit install`.
+3. The repo's own hooks in `.git/hooks` run as before.
+
+It works by setting git's global `core.hooksPath` to `~/.local/share/kiln/git-hooks`. If that setting already points somewhere else, kiln leaves it alone and stops. `kiln uninstall` undoes it.
+
+- If the pre-commit config already calls `kiln check`, kiln doesn't run its own check a second time. When you conclude a merge, kiln skips its check, because the incoming changes aren't yours.
+- A repo that sets its own `core.hooksPath` (husky, for example) keeps using that, and kiln doesn't run there. `kiln status` shows which applies.
+- kiln checks commit message format only where the pre-commit config asks for it.
+- `git commit --no-verify` skips the pre-commit and commit-msg hooks, as usual.
 
 ### Fixing existing errors (refactor)
 

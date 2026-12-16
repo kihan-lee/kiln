@@ -92,7 +92,8 @@ fn scanned(out: &Output, parse: impl Fn(&str) -> Option<Vec<Found>>) -> Scanned 
 
 fn command(argv: &[String], dir: &Path, path: &str) -> Command {
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
+    git::forget_hook_repo(&mut cmd)
+        .args(&argv[1..])
         .env("PATH", path)
         .env("TERM", "dumb")
         .env("NO_COLOR", "1")
