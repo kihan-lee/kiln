@@ -1157,7 +1157,7 @@ broken = any("BROKEN" in open(p).read() for p in glob.glob("*.py"))
 print("FAILED tests/test_a.py::old - 원래 실패")
 if broken:
     print("FAILED tests/test_a.py::new - 새 실패")
-print("2 failed, 4 passed in 0.1s" if broken else "1 failed, 5 passed in 0.1s")
+print("PASSED tests/test_a.py::fine")
 sys.exit(1)
 "#;
 

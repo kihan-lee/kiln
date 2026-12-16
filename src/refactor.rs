@@ -39,34 +39,27 @@ fn options(args: &[String], cwd: &Path) -> Option<Options> {
     Some(options)
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct TestResult {
-    passed: usize,
+    passed: BTreeSet<String>,
     failed: BTreeSet<String>,
 }
 
 fn parse_tests(text: &str) -> Option<TestResult> {
     let mut result = TestResult::default();
     for line in text.lines() {
-        let named = line
-            .strip_prefix("FAILED ")
-            .or_else(|| line.strip_prefix("ERROR "));
-        if let Some(name) = named {
-            let name = name.split(" - ").next().unwrap_or(name);
-            result.failed.insert(name.trim().to_string());
-        }
+        let Some((outcome, name)) = line.split_once(' ') else {
+            continue;
+        };
+        let names = match outcome {
+            "PASSED" => &mut result.passed,
+            "FAILED" | "ERROR" => &mut result.failed,
+            _ => continue,
+        };
+        let name = name.split(" - ").next().unwrap_or(name);
+        names.insert(name.trim().to_string());
     }
-    let summary = text
-        .lines()
-        .rev()
-        .find(|l| l.contains(" passed") || l.contains(" failed") || l.contains(" error"))?;
-    let words: Vec<&str> = summary.split_whitespace().collect();
-    result.passed = words
-        .windows(2)
-        .find(|w| w[1].trim_end_matches(',') == "passed")
-        .and_then(|w| w[0].parse().ok())
-        .unwrap_or(0);
-    (result.passed > 0).then_some(result)
+    (!result.passed.is_empty()).then_some(result)
 }
 
 fn is_test(file: &Path) -> bool {
@@ -137,7 +130,7 @@ impl Project {
         let check = self.tests.as_ref()?;
         let out = Command::new(&check.argv[0])
             .args(&check.argv[1..])
-            .args(["-rfE", "-p", "no:cacheprovider"])
+            .args(["-rpfE", "-p", "no:cacheprovider"])
             .env("PATH", &self.path)
             .env("NO_COLOR", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -300,17 +293,15 @@ fn worse_tests(before: &TestResult, now: Option<TestResult>) -> Result<TestResul
     let Some(now) = now else {
         return Err(vec!["테스트를 실행하지 못하게 됐습니다".into()]);
     };
-    let mut problems: Vec<String> = now
-        .failed
-        .difference(&before.failed)
+    let failed = now.failed.difference(&before.failed);
+    let lost = before
+        .passed
+        .difference(&now.passed)
+        .filter(|t| !now.failed.contains(*t));
+    let problems: Vec<String> = failed
         .map(|t| format!("새로 실패한 테스트: {t}"))
+        .chain(lost.map(|t| format!("통과하다가 사라진 테스트: {t}")))
         .collect();
-    if now.passed < before.passed {
-        problems.push(format!(
-            "통과한 테스트가 {}개에서 {}개로 줄었습니다",
-            before.passed, now.passed
-        ));
-    }
     if problems.is_empty() {
         Ok(now)
     } else {
@@ -490,7 +481,7 @@ fn refactor(options: &Options, cwd: &Path) -> Result<(), String> {
     if let Some(tests) = &tests {
         println!(
             "테스트 기준: 통과 {}개, 원래 실패 {}개",
-            tests.passed,
+            tests.passed.len(),
             tests.failed.len()
         );
     }
@@ -562,23 +553,27 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn reads_the_pytest_summary() {
-        let text = "FAILED tests/a.py::t1 - assert\nERROR tests/b.py\n2 failed, 117 passed, 1 warning in 1s\n";
+    fn reads_the_pytest_results_by_name() {
+        let text =
+            "PASSED tests/a.py::t0\nFAILED tests/a.py::t1 - assert x - y\nERROR tests/b.py\n";
         let result = parse_tests(text).unwrap();
-        assert_eq!(result.passed, 117);
+        assert!(result.passed.contains("tests/a.py::t0"));
+        assert!(result.failed.contains("tests/a.py::t1"));
         assert_eq!(result.failed.len(), 2);
         assert!(parse_tests("no tests ran in 0.1s").is_none());
     }
 
     #[test]
     fn old_failures_are_allowed_but_new_ones_and_lost_tests_are_not() {
-        let before = parse_tests("FAILED a::x - y\n1 failed, 5 passed in 1s").unwrap();
-        assert!(worse_tests(&before, Some(before.clone())).is_ok());
-        assert!(worse_tests(&before, parse_tests("6 passed in 1s")).is_ok());
-        assert!(worse_tests(&before, parse_tests("4 passed in 1s")).is_err());
-        let other = parse_tests("FAILED a::z - y\n1 failed, 5 passed in 1s");
-        assert!(worse_tests(&before, other).is_err());
-        assert!(worse_tests(&before, None).is_err());
+        let worse = |now: &str| {
+            let before = parse_tests("PASSED a::p\nPASSED a::q\nFAILED a::x - y").unwrap();
+            worse_tests(&before, parse_tests(now)).is_err()
+        };
+        assert!(!worse("PASSED a::p\nPASSED a::q\nFAILED a::x - z"));
+        assert!(!worse("PASSED a::p\nPASSED a::q\nPASSED a::x"));
+        assert!(worse("PASSED a::p\nPASSED a::other\nFAILED a::x - y"));
+        assert!(worse("PASSED a::p\nFAILED a::q\nFAILED a::x - y"));
+        assert!(worse("ERROR a"));
     }
 
     #[test]
