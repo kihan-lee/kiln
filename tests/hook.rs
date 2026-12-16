@@ -1211,6 +1211,11 @@ fn refactor_commits_only_changes_that_pass_every_check() {
 
     let text = run(&[]);
     assert!(text.contains("5건에서 3건으로"), "{text}");
+    assert!(
+        text.contains("second.py: 1번째 시도 거절 (수정 0초, 검사 "),
+        "{text}"
+    );
+    assert!(text.contains("second.py: 1건 해결, 커밋함 ("), "{text}");
     assert!(text.contains("검사 끄기 표시"), "{text}");
     assert!(text.contains("새로 실패한 테스트"), "{text}");
     assert!(text.contains("테스트는 바꾸지 마세요"), "{text}");

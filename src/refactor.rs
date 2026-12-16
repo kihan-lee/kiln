@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 const DEFAULT_LIMIT: usize = 10;
@@ -15,6 +15,7 @@ const LISTED_LIMIT: usize = 60;
 const ATTEMPTS: usize = 2;
 const RERUNS: usize = 2;
 const RERUN_LIMIT: usize = 20;
+const SHOWN_PROBLEMS: usize = 5;
 const SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 
 struct Options {
@@ -449,41 +450,64 @@ fn autofix(project: &Project, state: State, paths: &[PathBuf]) -> Result<State, 
     }
 }
 
+fn shown_problems(problems: &[String]) -> String {
+    let mut lines: Vec<String> = problems.iter().take(SHOWN_PROBLEMS).cloned().collect();
+    if problems.len() > SHOWN_PROBLEMS {
+        lines.push(format!("외 {}건", problems.len() - SHOWN_PROBLEMS));
+    }
+    lines.join("\n  ")
+}
+
+fn spent(time: Duration) -> String {
+    match time.as_secs() {
+        s if s < 60 => format!("{s}초"),
+        s => format!("{}분 {}초", s / 60, s % 60),
+    }
+}
+
 fn one_file(project: &Project, state: &State, file: &Path) -> Result<State, (String, bool)> {
     let untracked = project.untracked();
     let found: Vec<&Found> = state.found.iter().filter(|f| f.file == file).collect();
     let mut objections = Vec::new();
-    for _ in 0..ATTEMPTS {
+    for attempt in 1..=ATTEMPTS {
+        let started = Instant::now();
         let answer = project
             .ask(&prompt(file, &found, &objections))
             .map_err(|error| {
                 project.revert(&untracked);
                 (error, true)
             })?;
+        let editing = started.elapsed();
         let changed = project.changed(&untracked);
         if changed.is_empty() {
             return Err((answer, false));
         }
-        match project.objections(file, state, &changed) {
+        let started = Instant::now();
+        let verdict = project.objections(file, state, &changed);
+        let took = format!("수정 {}, 검사 {}", spent(editing), spent(started.elapsed()));
+        objections = match verdict {
             Verdict::Accepted(now) => {
                 let fixed = state.found.len() - now.found.len();
                 let message = format!("refactor: {} ruff, ty 오류 {fixed}건 해결", file.display());
                 if let Err(error) = project.commit(&changed, &message) {
-                    objections = vec![format!("커밋이 거절됨: {error}")];
-                    continue;
+                    vec![format!("커밋이 거절됨: {error}")]
+                } else {
+                    println!("{}: {fixed}건 해결, 커밋함 ({took})", file.display());
+                    if now.found.iter().any(|f| f.file == file) {
+                        println!("  남긴 이유: {answer}");
+                    }
+                    return Ok(now);
                 }
-                println!("{}: {fixed}건 해결, 커밋함", file.display());
-                if now.found.iter().any(|f| f.file == file) {
-                    println!("  남긴 이유: {answer}");
-                }
-                return Ok(now);
             }
-            Verdict::Rejected(problems) => objections = problems,
+            Verdict::Rejected(problems) => problems,
+        };
+        println!("{}: {attempt}번째 시도 거절 ({took})", file.display());
+        if attempt < ATTEMPTS {
+            println!("  {}", shown_problems(&objections));
         }
     }
     project.revert(&untracked);
-    objections.truncate(5);
-    Err((objections.join("\n  "), false))
+    Err((shown_problems(&objections), false))
 }
 
 fn refactor(options: &Options, cwd: &Path) -> Result<(), String> {
