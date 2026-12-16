@@ -7,6 +7,7 @@ mod docs;
 mod findings;
 mod git;
 mod k8s;
+mod refactor;
 mod scope;
 mod state;
 mod stats;
@@ -35,6 +36,7 @@ const USAGE: &str = "사용:
   kiln status                이 위치에서 어떤 검사가 도는지 보기
   kiln stats                 훅 기록 요약
   kiln tools [update]        kiln이 설치해 쓰는 도구 보기, 최신으로 올리기
+  kiln refactor [경로...]    기존 ruff, ty 오류를 Claude로 고침 (--plan: 목록만, --limit <n>: 파일 수)
   kiln clean [경로...]       기존 주석과 검사 끄기 표시를 전부 지움 (코드가 같은지 확인)
   kiln clean --verify [--base <ref>]  <ref> 이후 주석 말고 코드가 바뀐 파일이 없는지 확인";
 
@@ -791,6 +793,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => check(rest),
         Some("clean") => clean::run(rest),
+        Some("refactor") => refactor::run(rest),
         Some("commit-msg") => commit_msg(rest),
         Some("hook") => hook(rest.first().map_or("", String::as_str)),
         Some("stats") => {

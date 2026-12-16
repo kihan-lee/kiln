@@ -20,11 +20,11 @@ pub struct Target<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Found {
-    file: PathBuf,
-    line: usize,
-    rule: String,
-    message: String,
+pub struct Found {
+    pub file: PathBuf,
+    pub line: usize,
+    pub rule: String,
+    pub message: String,
 }
 
 type Key = (PathBuf, String, String);
@@ -41,7 +41,7 @@ fn key(found: &Found) -> Key {
     (found.file.clone(), found.rule.clone(), message)
 }
 
-fn added_since(
+pub fn added_since(
     now: Vec<Found>,
     before: &[Found],
     is_added: impl Fn(&Path, usize) -> bool,
@@ -409,6 +409,38 @@ fn types(check: &Check, target: &Target, path: &str, env_known: bool) -> Outcome
         Err(error) => return Outcome::Skipped(error.to_string()),
     };
     report(&added_since(now, &before, added_lines(target)))
+}
+
+pub fn all(check: &Check, root: &Path, dir: &Path, path: &str) -> Result<Vec<Found>, String> {
+    let (extra, lint): (&[&str], bool) = match check.scan {
+        Scan::Lint => (&["--no-cache", "--output-format=json"], true),
+        Scan::Types { .. } => (&["--output-format=concise"], false),
+        Scan::Exit | Scan::Format => return Ok(Vec::new()),
+    };
+    let mut argv = check.argv.clone();
+    argv.extend(extra.iter().map(|a| a.to_string()));
+    let out = command(&argv, dir, path)
+        .output()
+        .map_err(|e| format!("{}: {e}", check.name))?;
+    let parsed = scanned(&out, |t| {
+        if lint {
+            parse_ruff(dir, t)
+        } else {
+            parse_ty(t)
+        }
+    });
+    let found = match parsed {
+        Scanned::Found(found) => found,
+        Scanned::Unreadable(text) | Scanned::Broken(text) => {
+            return Err(format!("{}: {text}", check.name));
+        }
+    };
+    let hidden = matches!(check.scan, Scan::Types { env_known: false });
+    Ok(found
+        .into_iter()
+        .filter(|f| !hidden || !IMPORT_RULES.contains(&f.rule.as_str()))
+        .filter(|f| nearest_project(root, &dir.join(&f.file)) == dir)
+        .collect())
 }
 
 pub fn run(check: &Check, target: &Target, path: &str) -> Option<Outcome> {

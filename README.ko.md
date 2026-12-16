@@ -27,6 +27,7 @@ cargo가 없는 곳(CI 등)에서는 미리 빌드한 실행 파일을 받는다
 | `kiln hook start`, `kiln hook track`, `kiln hook stop` | Claude Code 훅 | 대화가 시작된 뒤 이 대화가 바꾼 내용 |
 | `kiln status` | 직접 실행 | 지금 위치에서 어떤 검사가 어떤 도구로 도는지 |
 | `kiln stats` | 직접 실행 | 훅 기록 요약 |
+| `kiln refactor [경로...]` | 직접 실행 | 기존 ruff, ty 오류를 Claude로 고치고 검사를 통과한 것만 남김 |
 | `kiln tools [update]` | 직접 실행 | kiln이 설치해 쓰는 도구 보기, 바로 최신으로 올리기 |
 | `kiln clean [경로...]` | 직접 실행 | 기존 주석과 검사 끄기 표시를 전부 지움 |
 | `kiln clean --verify [--base <ref>]` | 직접 실행, CI | `<ref>` 뒤로 주석과 설명문만 바뀌었는지 |
@@ -80,6 +81,22 @@ ruff와 ty는 프로젝트에 설정이 없어도 돌고, 전에 없던 위반�
 - CUDA, C, C++ (`.cu`, `.cuh`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`): 커널을 고치면 결과가 달라지므로 pytest와 cargo 검사를 돌린다. ty는 돌리지 않는다.
 
 clang-format은 프로젝트 폴더에 `.clang-format`(또는 `_clang-format`)이 있을 때만 돈다.
+
+### 기존 오류 고치기 (refactor)
+
+`kiln check`는 새 오류만 막는다. 파이썬 프로젝트에 이미 쌓인 오류는 `kiln refactor`로 고친다.
+
+    kiln refactor --plan       # 파일별 오류 수만 보기
+    kiln refactor src/api      # 이 경로만
+    kiln refactor --limit 3    # Claude에게 맡길 파일 수 (기본 10)
+
+1. git이 추적하는 파일에 커밋하지 않은 변경이 있으면 시작하지 않는다. 없으면 `kiln/refactor-<시각>` 브랜치를 만든다.
+2. ruff의 안전한 자동 수정을 적용하고 따로 커밋한다.
+3. 남은 파일을 오류가 적은 것부터 하나씩 Claude Code(`claude -p`)에 맡긴다. Claude는 파일을 읽고 고칠 수만 있고 명령은 실행하지 못한다.
+4. 파일마다 kiln이 결과를 직접 확인한다. 오류가 줄었는지, 새 오류, 검사 끄기 표시, 늘어난 `Any`나 `cast`, 테스트나 설정 수정, 새로 실패한 테스트가 없는지, 통과한 테스트 수가 줄지 않았는지 본다. 원래 실패하던 테스트는 문제 삼지 않는다.
+5. 통과하면 커밋한다. 아니면 이유를 알려 주고 한 번 더 시킨 뒤, 그래도 안 되면 되돌리고 다음 파일로 넘어간다.
+
+kiln에서 모델을 부르는 명령은 이것뿐이고, Claude 사용량을 쓴다. pytest 설정이 없으면 동작이 그대로인지 확인할 수 없어 자동 수정까지만 한다. 설정은 있는데 실행되지 않으면 시작하지 않는다.
 
 ### Kubernetes
 

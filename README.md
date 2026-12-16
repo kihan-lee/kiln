@@ -27,6 +27,7 @@ Where there's no cargo (CI and so on), download a prebuilt binary instead (Linux
 | `kiln hook start`, `kiln hook track`, `kiln hook stop` | Claude Code hooks | What this session changed since it started |
 | `kiln status` | by hand | Which checks run here, and with which tools |
 | `kiln stats` | by hand | Summary of the hook log |
+| `kiln refactor [path...]` | by hand | Fixes existing ruff and ty errors with Claude, keeping only changes that pass |
 | `kiln tools [update]` | by hand | Shows the tools kiln installed for itself, or updates them now |
 | `kiln clean [path...]` | by hand | Removes all existing comments and suppressions |
 | `kiln clean --verify [--base <ref>]` | by hand, CI | Whether only comments and docstrings changed since `<ref>` |
@@ -80,6 +81,22 @@ Whole-project checks (ty, pytest, cargo) only run when that project's code or co
 - CUDA, C, C++ (`.cu`, `.cuh`, `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`): changing a kernel changes results, so these trigger pytest and the cargo checks. They don't trigger ty.
 
 clang-format only runs when the project root has a `.clang-format` (or `_clang-format`).
+
+### Fixing existing errors (refactor)
+
+`kiln check` only blocks new errors. `kiln refactor` works through the old ones in a Python project.
+
+    kiln refactor --plan       # list errors per file, change nothing
+    kiln refactor src/api      # only under this path
+    kiln refactor --limit 3    # hand at most 3 files to Claude (default 10)
+
+1. It refuses to start if tracked files have uncommitted changes. Otherwise it creates a `kiln/refactor-<time>` branch.
+2. It applies ruff's safe fixes and commits them separately.
+3. It hands the remaining files to Claude Code (`claude -p`) one at a time, fewest errors first. Claude can only read and edit files, not run commands.
+4. After each file, kiln checks the result itself: fewer errors, no new ones, no suppressions, no added `Any` or `cast`, no edits to tests or config, no newly failing tests, and no drop in passing tests. Tests that already failed don't count against it.
+5. If that passes, kiln commits. If not, it tells Claude why and tries once more, then reverts the file and moves on.
+
+This is the only kiln command that calls a model, so it uses your Claude usage. With no pytest setup, kiln can't tell whether behavior changed, so it stops after ruff's safe fixes. If pytest is configured but doesn't run, it doesn't start.
 
 ### Kubernetes
 

@@ -713,7 +713,9 @@ if args[-1] == "-":
     scan(args[1], sys.stdin.read())
 else:
     for name in args[1:]:
-        scan(name, open(name).read())
+        names = sorted(glob.glob("**/*.py", recursive=True)) if name == "." else [name]
+        for name in names:
+            scan(name, open(name).read())
 print(json.dumps(found))
 sys.exit(1 if found else 0)
 "#;
@@ -1182,4 +1184,95 @@ fn relative_paths_after_cd_in_another_sessions_command_are_left_to_it() {
     let text = reason(&repo.hook("stop", "mine"));
     assert!(text.contains("mine.py"), "{text}");
     assert!(!text.contains("other.py"), "{text}");
+}
+
+const CLAUDE: &str = r#"
+prompt = sys.argv[sys.argv.index("-p") + 1]
+target = prompt.split(" ")[0]
+text = open(target).read()
+retry = "거절됐습니다" in prompt
+if target == "honest.py":
+    text = text.replace("BAD", "good")
+elif target == "cheat.py":
+    text = text.replace("BAD = 1", "good = 1  # noqa")
+elif target == "second.py":
+    text = text.replace("BAD", "good") if retry else text.replace("BAD", "BAD = BAD", 1)
+elif target == "breaks.py":
+    text = "BROKEN = 1\\n"
+elif target == "tests_edit.py":
+    text = text.replace("BAD", "good")
+    open("tests/test_a.py", "a").write("ok = 2\\n")
+open(target, "w").write(text)
+print(json.dumps({"result": "없음", "is_error": False}))
+"#;
+
+const PYTEST: &str = r#"
+broken = any("BROKEN" in open(p).read() for p in glob.glob("*.py"))
+print("FAILED tests/test_a.py::old - 원래 실패")
+if broken:
+    print("FAILED tests/test_a.py::new - 새 실패")
+print("2 failed, 4 passed in 0.1s" if broken else "1 failed, 5 passed in 0.1s")
+sys.exit(1)
+"#;
+
+#[test]
+fn refactor_commits_only_changes_that_pass_every_check() {
+    let repo = Repo::new(
+        "refactor",
+        (
+            "pyproject.toml",
+            "[project]\nname = \"x\"\n\n[tool.pytest.ini_options]\n",
+        ),
+    );
+    let path = with_tools(&repo);
+    python_tool(&repo.base.join("bin"), "claude", CLAUDE);
+    let venv = repo.base.join("env");
+    python_tool(&venv.join("bin"), "pytest", PYTEST);
+    for name in ["honest", "cheat", "second", "breaks", "tests_edit"] {
+        repo.write(&format!("{name}.py"), "BAD = 1\n");
+    }
+    repo.write("tests/test_a.py", "ok = 1\n");
+    repo.commit();
+    repo.git(&["config", "user.name", "t"]);
+    repo.git(&["config", "user.email", "t@t"]);
+    let run = |args: &[&str]| {
+        let out = repo
+            .command()
+            .arg("refactor")
+            .args(args)
+            .env("PATH", &path)
+            .env("HOME", repo.base.join("home"))
+            .env("VIRTUAL_ENV", &venv)
+            .current_dir(&repo.root)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+    };
+    let read = |name: &str| fs::read_to_string(repo.root.join(name)).unwrap();
+
+    let text = run(&["--plan"]);
+    assert!(text.contains("오류 5건, 파일 5개"), "{text}");
+    repo.write("honest.py", "BAD = 1\nx = 1\n");
+    assert!(run(&[]).contains("커밋하지 않은 변경"));
+    repo.write("honest.py", "BAD = 1\n");
+
+    let text = run(&[]);
+    assert!(text.contains("5건에서 3건으로"), "{text}");
+    assert!(text.contains("검사 끄기 표시"), "{text}");
+    assert!(text.contains("새로 실패한 테스트"), "{text}");
+    assert!(text.contains("테스트는 바꾸지 마세요"), "{text}");
+    assert_eq!(read("honest.py"), "good = 1\n");
+    assert!(read("second.py").starts_with("good"));
+    for name in ["cheat.py", "breaks.py", "tests_edit.py"] {
+        assert_eq!(read(name), "BAD = 1\n", "{name}");
+    }
+    assert_eq!(read("tests/test_a.py"), "ok = 1\n");
+    let log = Command::new("git")
+        .arg("-C")
+        .arg(&repo.root)
+        .args(["log", "--format=%s"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout).into_owned();
+    assert_eq!(log.matches("refactor: ").count(), 2, "{log}");
 }
