@@ -46,13 +46,13 @@ kiln doesn't create virtualenvs or install project dependencies. It looks for ru
 
 ### Tools kiln manages
 
-If [uv](https://docs.astral.sh/uv/) is installed, kiln installs ruff, ty, shellcheck, yamllint, clang-format, and pre-commit into `~/.local/share/kiln/tools` the first time each is needed. It never touches the project. Once a day, when a session starts, it updates them to the latest versions in the background. Offline, it keeps using what it has. `KILN_TOOLS=off` turns this off and leaves only `PATH`.
+If [uv](https://docs.astral.sh/uv/) is installed, kiln installs ruff, ty, shellcheck, yamllint, clang-format, and pre-commit into `~/.local/share/kiln/tools` the first time each is needed. It never touches the project. kubeconform and kube-linter don't need uv: kiln downloads the latest GitHub release and installs it only if the SHA-256 published with the release matches. Once a day, when a session starts, it updates them to the latest versions in the background. Offline, it keeps using what it has. `KILN_TOOLS=off` turns this off and leaves only `PATH`.
 
 A version pinned in the project's `.venv` still wins. With no virtualenv, ty can't resolve third-party imports, so kiln ignores unresolved-import errors there.
 
 ### Only new violations
 
-ruff and ty run whether or not the project configures them, and only violations that weren't there before block. kiln runs the same version of the tool on the code as it was before the change and compares the two results. An error that only moved to another line isn't new. For ty, kiln makes a temporary copy of the sources with your changes reverted, so it also catches errors your change causes in files you didn't touch. `--all` has nothing to compare against and reports everything.
+ruff and ty run whether or not the project configures them. For ruff, ty, yamllint, shellcheck, clang-format, kubeconform, kube-linter, and kyverno, only violations that weren't there before block. kiln runs the same version of the tool on the code as it was before the change and compares the two results. An error that only moved to another line isn't new. For ruff, kiln feeds it the old version of each changed file. For the rest, kiln makes a temporary copy of the sources with your changes reverted, so ty also catches errors your change causes in files you didn't touch. `--all` has nothing to compare against and reports everything.
 
 If a tool can't run at all (a broken config, for example), kiln skips it and says so instead of blocking.
 
@@ -116,7 +116,7 @@ This is the only kiln command that calls a model, so it uses your Claude usage. 
 
 ### Kubernetes
 
-kubeconform, kube-linter, helm, and kubectl (or kustomize) are found on `PATH`. kiln never talks to a cluster. kubeconform only hits the network the first time it fetches a schema, and caches it in `~/.cache/kiln/kubeconform`.
+kiln installs kubeconform and kube-linter itself. helm, kubectl (or kustomize), and kyverno are found on `PATH`; kiln doesn't install kyverno, because its version has to match your cluster. kiln never talks to a cluster. kubeconform only hits the network the first time it fetches a schema, and caches it in `~/.cache/kiln/kubeconform`.
 
 For each changed file, kiln decides what to render:
 

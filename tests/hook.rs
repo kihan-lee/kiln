@@ -728,7 +728,7 @@ sys.exit(1 if found else 0)
 "#;
 
 const TY: &str = r#"
-sources = {p: open(p).read() for p in sorted(glob.glob("**/*.py", recursive=True))}
+sources = {p: open(p).read() for p in sorted(glob.glob("**/*.py", recursive=True) + glob.glob("**/*.ipynb", recursive=True))}
 defined = " ".join(sources.values())
 found = 0
 for name, text in sources.items():
@@ -799,6 +799,7 @@ fn type_errors_caused_in_other_files_block_but_old_ones_and_missing_imports_do_n
     let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
     repo.write("a.py", "def f(): ...\n");
     repo.write("b.py", "import absent\nuse f\nuse old\n");
+    repo.write("c.ipynb", "use notebook\n");
     repo.commit();
     repo.hook_with("start", "s", &envs);
 
@@ -809,6 +810,7 @@ fn type_errors_caused_in_other_files_block_but_old_ones_and_missing_imports_do_n
     let text = reason(&repo.hook_with("stop", "s", &envs));
     assert!(text.contains("b.py:2: missing No f"), "{text}");
     assert!(!text.contains("No old"), "{text}");
+    assert!(!text.contains("No notebook"), "{text}");
     assert!(!text.contains("absent"), "{text}");
 
     fs::remove_file(repo.root.join("a.py")).unwrap();
@@ -1484,4 +1486,112 @@ fn format_blocks_only_files_that_were_formatted_before() {
     let text = reason(&repo.hook_with("stop", "s", &envs));
     assert!(text.contains("포맷 필요: clean.py"), "{text}");
     assert!(!text.contains("포맷 필요: old.py"), "{text}");
+}
+
+#[test]
+fn manifests_and_scripts_block_only_on_findings_that_are_new() {
+    let repo = Repo::new("newlines", ("README.md", "x\n"));
+    let bin = repo.base.join("bin");
+    script_tool(
+        &bin,
+        "shellcheck",
+        "shift 2; grep -nH BAD \"$@\" | sed 's/:BAD.*/:1: warning: bad [SC1]/' | grep . && exit 1 || exit 0",
+    );
+    script_tool(&bin, "kubeconform", "cat > /dev/null");
+    script_tool(
+        &bin,
+        "kube-linter",
+        "n=$(grep -c privileged); [ $n = 0 ] && exit 0; i=0; while [ $i -lt $n ]; do echo \"<standard input>: (object: a/b) privileged (check: privileged, remediation: x)\"; i=$((i+1)); done; echo \"Error: found $n lint errors\"; exit 1",
+    );
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let home = repo.base.join("home");
+    let envs = [("PATH", Path::new(&path)), ("HOME", home.as_path())];
+    let manifest = "apiVersion: v1\nkind: Pod\nprivileged: 1\n";
+    repo.write("a.sh", "BAD=1\n");
+    repo.write("pod.yaml", manifest);
+    repo.commit();
+    repo.hook_with("start", "s", &envs);
+
+    repo.write("a.sh", "ok=0\nBAD=1\n");
+    repo.write("pod.yaml", &format!("{manifest}ok: 1\n"));
+    assert_eq!(repo.hook_with("stop", "s", &envs), None);
+
+    repo.write("a.sh", "ok=0\nBAD=1\nBAD=2\n");
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert_eq!(text.matches("SC1").count(), 1, "{text}");
+
+    repo.write("a.sh", "ok=0\nBAD=1\n");
+    repo.write("pod.yaml", &format!("{manifest}# privileged\n"));
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert!(text.contains("pod.yaml:"), "{text}");
+    assert_eq!(text.matches("check: privileged").count(), 1, "{text}");
+
+    repo.write("pod.yaml", manifest);
+    repo.write("new.yaml", manifest);
+    let text = reason(&repo.hook_with("stop", "s", &envs));
+    assert!(text.contains("new.yaml:"), "{text}");
+}
+
+#[test]
+fn released_tools_are_installed_only_when_the_checksum_matches() {
+    let repo = Repo::new("release", ("README.md", "x\n"));
+    let bin = repo.base.join("bin");
+    let served = repo.base.join("served");
+    fs::create_dir_all(&served).unwrap();
+    let s = served.display();
+    script_tool(
+        &bin,
+        "curl",
+        &format!(
+            "for url; do :; done\nout=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncase $url in\n*/latest) printf '%s' \"${{url%latest}}tag/$(cat {s}/tag)\" ;;\n*/CHECKSUMS) cat {s}/CHECKSUMS ;;\n*kubeconform*) cp {s}/kubeconform.tar.gz \"$out\" ;;\n*) exit 22 ;;\nesac"
+        ),
+    );
+    let serve = |tag: &str, honest: bool| {
+        script_tool(&served, "kubeconform", &format!("echo {tag}"));
+        let script = format!(
+            "cd {s} && tar -czf kubeconform.tar.gz kubeconform && for a in linux-arm64 linux-amd64 darwin-arm64 darwin-amd64; do echo \"$( (sha256sum kubeconform.tar.gz || shasum -a 256 kubeconform.tar.gz) 2>/dev/null | cut -d' ' -f1)  kubeconform-$a.tar.gz\"; done > CHECKSUMS"
+        );
+        let ok = Command::new("sh").args(["-c", &script]).status().unwrap();
+        assert!(ok.success());
+        fs::write(served.join("tag"), tag).unwrap();
+        if !honest {
+            fs::write(
+                served.join("CHECKSUMS"),
+                format!("{}  kubeconform-linux-arm64.tar.gz\n", "0".repeat(64)),
+            )
+            .unwrap();
+        }
+    };
+    let data = repo.base.join("data");
+    let run = |args: &[&str]| {
+        let out = repo
+            .command()
+            .args(args)
+            .env("XDG_DATA_HOME", &data)
+            .env("HOME", repo.base.join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("KILN_TOOLS", "on")
+            .current_dir(&repo.root)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let installed = data.join("kiln/tools/bin/kubeconform");
+
+    serve("v1.0.0", false);
+    run(&["tools", "update"]);
+    assert!(!installed.exists());
+
+    serve("v1.0.0", true);
+    run(&["tools", "update"]);
+    assert!(run(&["tools"]).contains("kubeconform 1.0.0"));
+
+    serve("v1.1.0", false);
+    run(&["tools", "update"]);
+    assert!(run(&["tools"]).contains("kubeconform 1.0.0"));
+
+    serve("v1.1.0", true);
+    run(&["tools", "update"]);
+    assert!(run(&["tools"]).contains("kubeconform 1.1.0"));
+    assert!(fs::read_to_string(&installed).unwrap().contains("v1.1.0"));
 }

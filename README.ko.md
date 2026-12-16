@@ -46,13 +46,13 @@ cargo가 없는 곳(CI 등)에서는 미리 빌드한 실행 파일을 받는다
 
 ### kiln이 관리하는 도구
 
-[uv](https://docs.astral.sh/uv/)가 있으면 ruff, ty, shellcheck, yamllint, clang-format, pre-commit을 처음 필요할 때 `~/.local/share/kiln/tools`에 설치한다. 프로젝트는 건드리지 않는다. 하루에 한 번, 대화가 시작될 때 뒤에서 최신 버전으로 올린다. 오프라인이면 있던 버전을 계속 쓴다. `KILN_TOOLS=off`면 설치하지 않고 `PATH`에서만 찾는다.
+[uv](https://docs.astral.sh/uv/)가 있으면 ruff, ty, shellcheck, yamllint, clang-format, pre-commit을 처음 필요할 때 `~/.local/share/kiln/tools`에 설치한다. 프로젝트는 건드리지 않는다. kubeconform과 kube-linter는 uv 없이 GitHub의 최신 릴리스에서 받고, 함께 공개된 SHA-256과 맞을 때만 설치한다. 하루에 한 번, 대화가 시작될 때 뒤에서 최신 버전으로 올린다. 오프라인이면 있던 버전을 계속 쓴다. `KILN_TOOLS=off`면 설치하지 않고 `PATH`에서만 찾는다.
 
 프로젝트 `.venv`에 고정된 버전이 있으면 그것을 먼저 쓴다. 가상환경이 없으면 ty가 외부 패키지를 찾지 못하므로 import를 찾지 못했다는 오류는 무시한다.
 
 ### 새로 생긴 위반만
 
-ruff와 ty는 프로젝트에 설정이 없어도 돌고, 전에 없던 위반만 막는다. 바꾸기 전 코드에도 같은 버전의 도구를 돌려 두 결과를 비교한다. 줄만 옮겨진 오류는 새 위반이 아니다. ty는 이번 변경만 되돌린 임시 사본을 만들어 비교하므로, 고치지 않은 파일에 생긴 오류도 잡는다. `--all`은 비교할 대상이 없어 전부 보고한다.
+ruff와 ty는 프로젝트에 설정이 없어도 돈다. ruff, ty, yamllint, shellcheck, clang-format, kubeconform, kube-linter, kyverno는 전에 없던 위반만 막는다. 바꾸기 전 코드에도 같은 버전의 도구를 돌려 두 결과를 비교한다. 줄만 옮겨진 오류는 새 위반이 아니다. ruff에는 바뀐 파일의 예전 내용을 넘긴다. 나머지는 이번 변경만 되돌린 임시 사본을 만들어 비교하므로, ty는 고치지 않은 파일에 생긴 오류도 잡는다. `--all`은 비교할 대상이 없어 전부 보고한다.
 
 도구가 아예 돌지 못하면(설정 파일 오류 등) 막지 않고 건너뛴 뒤 알린다.
 
@@ -116,7 +116,7 @@ kiln에서 모델을 부르는 명령은 이것뿐이고, Claude 사용량을 �
 
 ### Kubernetes
 
-kubeconform, kube-linter, helm, kubectl(또는 kustomize)은 `PATH`에서 찾는다. 클러스터에는 접속하지 않는다. kubeconform은 스키마를 처음 받을 때만 네트워크를 쓰고 `~/.cache/kiln/kubeconform`에 저장한다.
+kubeconform과 kube-linter는 kiln이 설치한다. helm, kubectl(또는 kustomize), kyverno는 `PATH`에서 찾는다. kyverno는 클러스터와 버전이 맞아야 해서 kiln이 설치하지 않는다. 클러스터에는 접속하지 않는다. kubeconform은 스키마를 처음 받을 때만 네트워크를 쓰고 `~/.cache/kiln/kubeconform`에 저장한다.
 
 바뀐 파일마다 무엇을 그릴지 정한다.
 

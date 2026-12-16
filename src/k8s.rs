@@ -1,4 +1,4 @@
-use crate::checks::{check, Check};
+use crate::checks::{check, Check, Scan};
 use crate::tools;
 use std::env;
 use std::fs;
@@ -191,7 +191,10 @@ pub fn plan(
                 Some(bin) => {
                     let yaml = if whole { vec![".".into()] } else { yaml };
                     let head = vec![bin, "--no-warnings".into(), "-f".into(), "parsable".into()];
-                    checks.push(check("yamllint", [head, yaml].concat()));
+                    checks.push(Check {
+                        scan: Scan::Lines,
+                        ..check("yamllint", [head, yaml].concat())
+                    });
                 }
                 None => missing.push("yamllint".into()),
             }
@@ -202,8 +205,11 @@ pub fn plan(
     if !scripts.is_empty() {
         match found("shellcheck") {
             Some(bin) => {
-                let argv = [vec![bin, "--severity=warning".into()], scripts].concat();
-                checks.push(check("shellcheck", argv));
+                let head = vec![bin, "--severity=warning".into(), "--format=gcc".into()];
+                checks.push(Check {
+                    scan: Scan::Lines,
+                    ..check("shellcheck", [head, scripts].concat())
+                });
             }
             None => missing.push("shellcheck".into()),
         }
@@ -300,6 +306,7 @@ pub fn plan(
             .collect();
         let mut c = check(name, argv);
         c.tool = bin;
+        c.scan = Scan::Lines;
         c.shown = if shown.len() > 8 {
             format!("{name} < 대상 {}개", shown.len())
         } else {

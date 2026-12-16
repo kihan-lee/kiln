@@ -10,6 +10,7 @@ pub enum Scan {
     Lint,
     Format,
     Types { env_known: bool },
+    Lines,
 }
 
 pub struct Check {
@@ -299,7 +300,10 @@ pub fn plan(
                 Some(bin) => {
                     let mut argv = vec![text(&bin), "--dry-run".into(), "--Werror".into()];
                     argv.extend(native);
-                    checks.push(check("clang-format", argv));
+                    checks.push(Check {
+                        scan: Scan::Lines,
+                        ..check("clang-format", argv)
+                    });
                 }
                 None => missing.push("clang-format".into()),
             }

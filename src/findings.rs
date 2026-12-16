@@ -2,13 +2,37 @@ use crate::checks::{nearest_project, Check, Outcome, Scan};
 use crate::git;
 use crate::scope::{Baseline, Before};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::{env, fs};
 
 const SHOWN_LIMIT: usize = 20;
+const INPUT_LIMIT: u64 = 5 * 1024 * 1024;
+const TEXT_INPUTS: [&str; 21] = [
+    "yaml",
+    "yml",
+    "tpl",
+    "tgz",
+    "lock",
+    "json",
+    "toml",
+    "env",
+    "conf",
+    "cfg",
+    "ini",
+    "properties",
+    "txt",
+    "sh",
+    "bash",
+    "c",
+    "cc",
+    "cpp",
+    "cu",
+    "cuh",
+    "h",
+];
 const IMPORT_RULES: [&str; 2] = ["unresolved-import", "import-not-found"];
 const SKIPPED_DIRS: [&str; 3] = [".venv", "node_modules", "__pycache__"];
 
@@ -303,7 +327,8 @@ fn python_sources(dir: &Path, into: &mut Vec<PathBuf>) {
 
 fn is_ty_input(file: &Path) -> bool {
     file.extension()
-        .is_some_and(|x| x == "py" || x == "pyi" || x == "toml")
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| ["py", "pyi", "ipynb", "toml"].contains(&x))
 }
 
 struct Tree(PathBuf);
@@ -321,18 +346,30 @@ fn write(path: &Path, content: &[u8]) {
     let _ = fs::write(path, content);
 }
 
-fn tree_before(target: &Target) -> Tree {
+fn is_text_input(file: &Path, tracked: bool) -> bool {
+    let small = fs::metadata(file).map_or(true, |m| m.len() <= INPUT_LIMIT);
+    let known = file
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| TEXT_INPUTS.contains(&x));
+    small && (tracked || known)
+}
+
+fn tree_before(target: &Target, is_input: impl Fn(&Path, bool) -> bool, walk: bool) -> Tree {
     let tree = Tree(env::temp_dir().join(format!("kiln-before-{}", std::process::id())));
     let _ = fs::remove_dir_all(&tree.0);
+    let tracked: HashSet<PathBuf> = crate::scope::tracked_files(target.root)
+        .into_iter()
+        .collect();
     let mut sources = Vec::new();
     for listed in git::listed_files(target.root) {
         if listed.is_dir() {
             let venv = listed.join("pyvenv.cfg").is_file();
             let skipped = SKIPPED_DIRS.iter().any(|d| listed.ends_with(d));
-            if !venv && !skipped {
+            if walk && !venv && !skipped {
                 python_sources(&listed, &mut sources);
             }
-        } else if is_ty_input(&listed) {
+        } else if is_input(&listed, tracked.contains(&listed)) {
             sources.push(listed);
         }
     }
@@ -349,7 +386,7 @@ fn tree_before(target: &Target) -> Tree {
         let Ok(rel) = file.strip_prefix(target.root) else {
             continue;
         };
-        if !is_ty_input(file) {
+        if !is_input(file, true) {
             continue;
         }
         match target.baseline.before(target.root, file) {
@@ -387,7 +424,7 @@ fn types(check: &Check, target: &Target, path: &str, env_known: bool) -> Outcome
     if now.is_empty() || matches!(target.baseline, Baseline::Everything) {
         return report(&now);
     }
-    let tree = tree_before(target);
+    let tree = tree_before(target, |f, _| is_ty_input(f), true);
     let rel = target
         .dir
         .strip_prefix(target.root)
@@ -407,11 +444,109 @@ fn types(check: &Check, target: &Target, path: &str, env_known: bool) -> Outcome
     report(&added_since(now, &before, added_lines(target)))
 }
 
+fn located(line: &str) -> bool {
+    [": error:", ": warning:", ": note:", ": [error]", "(check: "]
+        .iter()
+        .any(|mark| line.contains(mark))
+}
+
+fn output_lines(text: &str, targets: &[String]) -> Vec<Found> {
+    let mut unit = PathBuf::new();
+    let mut found = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let header = line
+            .strip_suffix(':')
+            .filter(|t| targets.iter().any(|known| known == t));
+        match header {
+            Some(target) => unit = PathBuf::from(target),
+            None => found.push(Found {
+                file: unit.clone(),
+                line: 0,
+                rule: String::new(),
+                message: line.into(),
+            }),
+        }
+    }
+    if found.iter().any(|f| located(&f.message)) {
+        found.retain(|f| located(&f.message));
+    }
+    found
+}
+
+fn argv_before(check: &Check, target: &Target) -> (Vec<String>, bool) {
+    let is_script = check.argv.get(1).is_some_and(|a| a == "-c");
+    if is_script {
+        return (check.argv.clone(), true);
+    }
+    let is_changed = |arg: &String| target.files.contains(&target.dir.join(arg));
+    let is_new = |arg: &String| {
+        let file = target.dir.join(arg);
+        matches!(target.baseline.before(target.root, &file), Before::New)
+    };
+    let argv: Vec<String> = check
+        .argv
+        .iter()
+        .filter(|a| !is_changed(a) || !is_new(a))
+        .cloned()
+        .collect();
+    let comparable = argv.iter().any(is_changed);
+    (argv, comparable)
+}
+
+fn lines(check: &Check, target: &Target, path: &str) -> Outcome {
+    let Ok(out) = command(&check.argv, target.dir, path).output() else {
+        return Outcome::Missing;
+    };
+    if out.status.success() {
+        return Outcome::Passed;
+    }
+    let text = text_of(&out);
+    if matches!(target.baseline, Baseline::Everything) {
+        return Outcome::failed(text);
+    }
+    let now = output_lines(&text, &check.argv);
+    let tree = tree_before(target, is_text_input, false);
+    let rel = target
+        .dir
+        .strip_prefix(target.root)
+        .unwrap_or(Path::new(""));
+    let dir = tree.0.join(rel);
+    let _ = fs::create_dir_all(&dir);
+    let (argv, comparable) = argv_before(check, target);
+    let before = match command(&argv, &dir, path).output() {
+        Ok(out) if comparable && !out.status.success() => output_lines(&text_of(&out), &argv),
+        _ => Vec::new(),
+    };
+    if now.is_empty() {
+        return Outcome::failed(text);
+    }
+    let fresh = added_since(now, &before, |_, _| false);
+    if fresh.is_empty() {
+        return Outcome::Passed;
+    }
+    let mut shown: Vec<String> = Vec::new();
+    let mut unit = Path::new("");
+    for found in fresh.iter().take(SHOWN_LIMIT) {
+        if found.file != unit {
+            unit = &found.file;
+            shown.push(format!("{}:", unit.display()));
+        }
+        shown.push(found.message.clone());
+    }
+    if fresh.len() > SHOWN_LIMIT {
+        shown.push(format!("... 외 {}건", fresh.len() - SHOWN_LIMIT));
+    }
+    Outcome::Failed {
+        count: fresh.len(),
+        report: shown.join("\n"),
+    }
+}
+
 pub fn all(check: &Check, root: &Path, dir: &Path, path: &str) -> Result<Vec<Found>, String> {
     let (extra, lint): (&[&str], bool) = match check.scan {
         Scan::Lint => (&["--no-cache", "--output-format=json"], true),
         Scan::Types { .. } => (&["--output-format=concise"], false),
-        Scan::Exit | Scan::Format => return Ok(Vec::new()),
+        Scan::Exit | Scan::Format | Scan::Lines => return Ok(Vec::new()),
     };
     let mut argv = check.argv.clone();
     argv.extend(extra.iter().map(|a| a.to_string()));
@@ -444,6 +579,7 @@ pub fn run(check: &Check, target: &Target, path: &str) -> Option<Outcome> {
         Scan::Exit => None,
         Scan::Lint => Some(lint(check, target, path)),
         Scan::Format => Some(format(check, target, path)),
+        Scan::Lines => Some(lines(check, target, path)),
         Scan::Types { env_known } => Some(types(check, target, path, env_known)),
     }
 }
