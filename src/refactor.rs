@@ -13,6 +13,8 @@ use std::{env, fs};
 const DEFAULT_LIMIT: usize = 10;
 const LISTED_LIMIT: usize = 60;
 const ATTEMPTS: usize = 2;
+const RERUNS: usize = 2;
+const RERUN_LIMIT: usize = 20;
 const SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 
 struct Options {
@@ -134,10 +136,33 @@ impl Project {
     }
 
     fn test(&self) -> Option<TestResult> {
+        self.run_tests(&BTreeSet::new())
+    }
+
+    fn test_against(&self, before: &TestResult) -> Option<TestResult> {
+        let mut now = self.test()?;
+        for _ in 0..RERUNS {
+            let fresh: BTreeSet<String> = now.failed.difference(&before.failed).cloned().collect();
+            if fresh.is_empty() || fresh.len() > RERUN_LIMIT {
+                break;
+            }
+            let Some(again) = self.run_tests(&fresh) else {
+                continue;
+            };
+            for name in again.passed.intersection(&fresh) {
+                now.failed.remove(name);
+                now.passed.insert(name.clone());
+            }
+        }
+        Some(now)
+    }
+
+    fn run_tests(&self, only: &BTreeSet<String>) -> Option<TestResult> {
         let check = self.tests.as_ref()?;
         let out = Command::new(&check.argv[0])
             .args(&check.argv[1..])
             .args(["-rpfE", "--show-capture=no", "-p", "no:cacheprovider"])
+            .args(only)
             .env("PATH", &self.path)
             .env("NO_COLOR", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -279,7 +304,7 @@ impl Project {
         if !problems.is_empty() {
             return Verdict::Rejected(problems);
         }
-        match worse_tests(&before.tests, self.test()) {
+        match worse_tests(&before.tests, self.test_against(&before.tests)) {
             Err(problems) => Verdict::Rejected(problems),
             Ok(tests) => Verdict::Accepted(State { found: now, tests }),
         }
@@ -397,7 +422,7 @@ fn autofix(project: &Project, state: State, paths: &[PathBuf]) -> Result<State, 
     let fixed = state.found.len().saturating_sub(now.len());
     let fresh = findings::added_since(now.clone(), &state.found, |_, _| false);
     let tests = if project.tests.is_some() {
-        worse_tests(&state.tests, project.test())
+        worse_tests(&state.tests, project.test_against(&state.tests))
     } else {
         Ok(TestResult::default())
     };

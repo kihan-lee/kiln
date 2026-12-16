@@ -1157,6 +1157,13 @@ broken = any("BROKEN" in open(p).read() for p in glob.glob("*.py"))
 print("FAILED tests/test_a.py::old - 원래 실패")
 if broken:
     print("FAILED tests/test_a.py::new - 새 실패")
+runs = os.environ["HOME"] + ".runs"
+open(runs, "a").write("x")
+only = [a for a in sys.argv if "::" in a]
+if not only and len(open(runs).read()) > 1:
+    print("FAILED tests/test_a.py::flaky - 가끔 실패")
+else:
+    print("PASSED tests/test_a.py::flaky")
 print("PASSED tests/test_a.py::fine")
 sys.exit(1)
 "#;

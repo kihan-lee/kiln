@@ -110,7 +110,7 @@ It works by setting git's global `core.hooksPath` to `~/.local/share/kiln/git-ho
 1. It refuses to start if tracked files have uncommitted changes. Otherwise it creates a `kiln/refactor-<time>` branch.
 2. It applies ruff's safe fixes and commits them separately.
 3. It hands the remaining files to Claude Code (`claude -p`) one at a time, fewest errors first. Claude can only read and edit files, not run commands.
-4. After each file, kiln checks the result itself: fewer errors, no new ones, no suppressions, no added `Any` or `cast`, no edits to tests or config, no newly failing tests, and no passing test gone missing. Tests that already failed don't count against it.
+4. After each file, kiln checks the result itself: fewer errors, no new ones, no suppressions, no added `Any` or `cast`, no edits to tests or config, no newly failing tests, and no passing test gone missing. Tests that already failed don't count against it, and newly failing tests are rerun to rule out flaky ones.
 5. If that passes, kiln commits. If not, it tells Claude why and tries once more, then reverts the file and moves on.
 
 This is the only kiln command that calls a model, so it uses your Claude usage. With no pytest setup, kiln can't tell whether behavior changed, so it stops after ruff's safe fixes. If pytest is configured but doesn't run, it doesn't start.
