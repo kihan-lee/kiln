@@ -52,7 +52,9 @@ A version pinned in the project's `.venv` still wins. With no virtualenv, ty can
 
 ### Only new violations
 
-ruff and ty run whether or not the project configures them. For ruff, ty, yamllint, shellcheck, clang-format, kubeconform, kube-linter, and kyverno, only violations that weren't there before block. kiln runs the same version of the tool on the code as it was before the change and compares the two results. An error that only moved to another line isn't new. For ruff, kiln feeds it the old version of each changed file. For the rest, kiln makes a temporary copy of the sources with your changes reverted, so ty also catches errors your change causes in files you didn't touch. `--all` has nothing to compare against and reports everything.
+ruff and ty run whether or not the project configures them. For ruff, ty, yamllint, shellcheck, clang-format, kubeconform, kube-linter, `cargo fmt`, and `cargo clippy`, only violations that weren't there before block. kiln runs the same version of the tool on the code as it was before the change and compares the two results. An error that only moved to another line isn't new. For ruff, kiln feeds it the old version of each changed file. For the rest, kiln makes a temporary copy of the sources with your changes reverted, so ty also catches errors your change causes in files you didn't touch. `--all` has nothing to compare against and reports everything.
+
+For Rust, kiln runs clippy on the old code only when the new code has warnings, and keeps that build in `~/.cache/kiln`, so only the first time is slow. If the old code didn't compile, there's nothing reliable to compare with, so only compile errors that are new and warnings on changed lines block.
 
 If a tool can't run at all (a broken config, for example), kiln skips it and says so instead of blocking.
 
@@ -71,7 +73,6 @@ If a check is configured but its tool can't be found, kiln skips it, and the hoo
 | always | `shellcheck --severity=warning` | Changed `.sh`, `.bash` files | O | O |
 | always | `kubeconform -strict -ignore-missing-schemas` | Rendered output of changed manifests | O | O |
 | always | `kube-linter lint` | Rendered output of changed manifests | O | O |
-| Kyverno policy files | `kyverno apply` | Rendered output of changed manifests (everything, if a policy changed) | O | O |
 
 Lint and format checks exist to stop new violations, so they only look at changed files. Type checks and the Rust checks look at the whole project, because a change in one file can break another.
 
@@ -116,7 +117,7 @@ This is the only kiln command that calls a model, so it uses your Claude usage. 
 
 ### Kubernetes
 
-kiln installs kubeconform and kube-linter itself. helm, kubectl (or kustomize), and kyverno are found on `PATH`; kiln doesn't install kyverno, because its version has to match your cluster. kiln never talks to a cluster. kubeconform only hits the network the first time it fetches a schema, and caches it in `~/.cache/kiln/kubeconform`.
+kiln installs kubeconform and kube-linter itself. helm and kubectl (or kustomize) are found on `PATH`. kiln never talks to a cluster. kubeconform only hits the network the first time it fetches a schema, and caches it in `~/.cache/kiln/kubeconform`.
 
 For each changed file, kiln decides what to render:
 
@@ -135,7 +136,7 @@ reason = "The MPS server needs the host PID namespace to receive client PIDs"
 
 `object` is the `namespace/name` that kube-linter shows, and `reason` can't be empty.
 
-If the project contains YAML with `apiVersion: kyverno.io/...` or `policies.kyverno.io/...`, kiln runs `kyverno apply` with all of those policies against the rendered output. Violations of Audit policies are blocked too: kiln only looks at what you're changing now, so blocking new violations is the right call. When a policy file changes, it can break manifests that were already there, so kiln checks every unit in the project. Each unit is run separately, which gets slow when there are many. Policies that look up other resources in the cluster can't be evaluated offline. Use a kyverno CLI that matches the Kyverno version on your cluster (1.20 doesn't read `kyverno.io/v1 ClusterPolicy`). Anything repo-specific, like a chart that uses several values files, belongs in a custom check.
+Anything repo-specific, like a chart that uses several values files, belongs in a custom check.
 
 ### Tests in the hook
 

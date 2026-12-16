@@ -10,7 +10,8 @@ use std::{env, fs};
 
 const SHOWN_LIMIT: usize = 20;
 const INPUT_LIMIT: u64 = 5 * 1024 * 1024;
-const TEXT_INPUTS: [&str; 21] = [
+const TEXT_INPUTS: [&str; 22] = [
+    "rs",
     "yaml",
     "yml",
     "tpl",
@@ -542,11 +543,147 @@ fn lines(check: &Check, target: &Target, path: &str) -> Outcome {
     }
 }
 
+fn rust_format(check: &Check, target: &Target, path: &str) -> Outcome {
+    if matches!(target.baseline, Baseline::Everything) {
+        return crate::checks::run(check, target.dir, path);
+    }
+    let argv = [check.argv.as_slice(), &["--".to_string(), "-l".to_string()]].concat();
+    let scan = |root: &Path, dir: &Path| {
+        let out = command(&argv, dir, path).output().ok()?;
+        let files: HashSet<PathBuf> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.ends_with(".rs"))
+            .map(|l| relative(root, Path::new(l)))
+            .collect();
+        Some((out, files))
+    };
+    let Some((out, now)) = scan(target.root, target.dir) else {
+        return Outcome::Missing;
+    };
+    if out.status.success() {
+        return Outcome::Passed;
+    }
+    if now.is_empty() {
+        return Outcome::failed(text_of(&out));
+    }
+    let tree = tree_before(target, is_text_input, false);
+    let dir = tree.0.join(relative(target.root, target.dir));
+    let before = scan(&tree.0, &dir).map_or_else(HashSet::new, |(_, files)| files);
+    let mut fresh: Vec<String> = now
+        .difference(&before)
+        .map(|f| format!("포맷 필요: {}", f.display()))
+        .collect();
+    if fresh.is_empty() {
+        return Outcome::Passed;
+    }
+    fresh.sort();
+    Outcome::Failed {
+        count: fresh.len(),
+        report: fresh.join("\n"),
+    }
+}
+
+fn parse_clippy(root: &Path, dir: &Path, text: &str) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
+    for line in text.lines() {
+        let Ok(item) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let message = &item["message"];
+        let spans = message["spans"].as_array().map_or(&[][..], Vec::as_slice);
+        let Some(span) = spans.iter().find(|s| s["is_primary"] == true) else {
+            continue;
+        };
+        let name = Path::new(span["file_name"].as_str().unwrap_or_default());
+        let full = dir
+            .ancestors()
+            .take_while(|d| d.starts_with(root))
+            .map(|d| d.join(name))
+            .find(|f| f.is_file())
+            .unwrap_or_else(|| name.to_path_buf());
+        let one = Found {
+            file: relative(root, &full),
+            line: span["line_start"].as_u64().unwrap_or(0) as usize,
+            rule: message["code"]["code"]
+                .as_str()
+                .unwrap_or("error")
+                .to_string(),
+            message: message["message"].as_str().unwrap_or_default().to_string(),
+        };
+        if !found.contains(&one) {
+            found.push(one);
+        }
+    }
+    found
+}
+
+fn is_compile_error(found: &Found) -> bool {
+    found.rule == "error" || found.rule.starts_with('E')
+}
+
+fn clippy(check: &Check, target: &Target, path: &str) -> Outcome {
+    let argv = [
+        check.argv.as_slice(),
+        &["--message-format=json".to_string()],
+    ]
+    .concat();
+    let Ok(out) = command(&argv, target.dir, path).output() else {
+        return Outcome::Missing;
+    };
+    let now = parse_clippy(
+        target.root,
+        target.dir,
+        &String::from_utf8_lossy(&out.stdout),
+    );
+    if now.is_empty() {
+        return if out.status.success() {
+            Outcome::Passed
+        } else {
+            Outcome::failed(String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+    }
+    if matches!(target.baseline, Baseline::Everything) {
+        return report(&now);
+    }
+    let tree = tree_before(target, is_text_input, false);
+    let dir = tree.0.join(relative(target.root, target.dir));
+    let key = crate::state::hash(&[&target.root.to_string_lossy()]);
+    let before = command(&argv, &dir, path)
+        .env(
+            "CARGO_TARGET_DIR",
+            cache_dir().join(format!("clippy-{key}")),
+        )
+        .output();
+    let in_root = Target {
+        dir: target.root,
+        ..*target
+    };
+    let is_added = added_lines(&in_root);
+    let (built, text) = before.map_or((false, String::new()), |out| {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.success(), text)
+    });
+    let fresh: Vec<Found> = added_since(now, &parse_clippy(&tree.0, &dir, &text), &is_added)
+        .into_iter()
+        .filter(|f| built || is_compile_error(f) || is_added(&f.file, f.line))
+        .collect();
+    report(&fresh)
+}
+
+fn cache_dir() -> PathBuf {
+    env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".cache"))
+        .join("kiln")
+}
+
 pub fn all(check: &Check, root: &Path, dir: &Path, path: &str) -> Result<Vec<Found>, String> {
     let (extra, lint): (&[&str], bool) = match check.scan {
         Scan::Lint => (&["--no-cache", "--output-format=json"], true),
         Scan::Types { .. } => (&["--output-format=concise"], false),
-        Scan::Exit | Scan::Format | Scan::Lines => return Ok(Vec::new()),
+        Scan::Exit | Scan::Format | Scan::Lines | Scan::RustFormat | Scan::Clippy => {
+            return Ok(Vec::new())
+        }
     };
     let mut argv = check.argv.clone();
     argv.extend(extra.iter().map(|a| a.to_string()));
@@ -580,6 +717,8 @@ pub fn run(check: &Check, target: &Target, path: &str) -> Option<Outcome> {
         Scan::Lint => Some(lint(check, target, path)),
         Scan::Format => Some(format(check, target, path)),
         Scan::Lines => Some(lines(check, target, path)),
+        Scan::RustFormat => Some(rust_format(check, target, path)),
+        Scan::Clippy => Some(clippy(check, target, path)),
         Scan::Types { env_known } => Some(types(check, target, path, env_known)),
     }
 }

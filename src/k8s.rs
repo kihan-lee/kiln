@@ -25,15 +25,12 @@ const RENDER: &str = r#"tool=$1
 cache=$2
 kustomize=$3
 lint=$4
-policies=$5
-allow=$6
-drop=$7
-shift 7
+allow=$5
+drop=$6
+shift 6
 mkdir -p "$cache"
 err=$(mktemp)
-work=$(mktemp -d)
-doc="$work/resource.yaml"
-trap 'rm -rf "$err" "$work"' EXIT
+trap 'rm -f "$err"' EXIT
 fail=0
 while [ $# -gt 0 ]; do
   kind=$1
@@ -50,7 +47,6 @@ while [ $# -gt 0 ]; do
       res=$(printf '%s\n' "$res" | awk -v allow="$allow" "$drop")
       ! printf '%s\n' "$res" | grep -q '(check: '
     } ;;
-    kyverno) printf '%s\n' "$out" > "$doc"; res=$(kyverno apply $policies --resource "$doc" 2>&1) ;;
   esac || { echo "$target:"; printf '%s\n' "$res" | grep -v -e '^Warning:' -e '^Applying ' -e '^pass: ' -e '^$'; fail=1; }
 done
 exit $fail
@@ -84,14 +80,6 @@ fn rel(dir: &Path, p: &Path) -> String {
     } else {
         r
     }
-}
-
-fn is_policy(f: &Path) -> bool {
-    ext_in(f, &YAML)
-        && fs::read_to_string(f).unwrap_or_default().lines().any(|l| {
-            l.starts_with("apiVersion: kyverno.io/")
-                || l.starts_with("apiVersion: policies.kyverno.io/")
-        })
 }
 
 fn units_of(dir: &Path, files: &[PathBuf]) -> Vec<Unit> {
@@ -215,31 +203,11 @@ pub fn plan(
         }
     }
 
-    let mut policies: Vec<String> = tracked
-        .iter()
-        .chain(files)
-        .filter(|f| f.is_file() && is_policy(f))
-        .map(|f| rel(dir, f))
-        .collect();
-    policies.sort();
-    policies.dedup();
-    let policy_changed = !whole && files.iter().any(|f| f.is_file() && is_policy(f));
     let units = units_of(dir, files);
-    let all_units = if policy_changed {
-        units_of(dir, &tracked)
-    } else {
-        Vec::new()
-    };
     let mut runs: Vec<(&str, &[Unit])> = Vec::new();
     if !units.is_empty() {
         runs.push(("kubeconform", &units));
         runs.push(("kube-linter", &units));
-    }
-    if !policies.is_empty() {
-        let chosen = if policy_changed { &all_units } else { &units };
-        if !chosen.is_empty() {
-            runs.push(("kyverno", chosen));
-        }
     }
     if runs.is_empty() {
         return;
@@ -294,7 +262,6 @@ pub fn plan(
         argv.push(cache_dir());
         argv.push(kustomize.unwrap_or("kubectl kustomize").into());
         argv.push(lint.clone());
-        argv.push(policies.join(" "));
         argv.push(allow.clone());
         argv.push(DROP_ALLOWED.into());
         argv.extend(targets.iter().cloned());

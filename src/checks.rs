@@ -11,6 +11,8 @@ pub enum Scan {
     Format,
     Types { env_known: bool },
     Lines,
+    RustFormat,
+    Clippy,
 }
 
 pub struct Check {
@@ -311,17 +313,23 @@ pub fn plan(
     }
     if dir.join("Cargo.toml").is_file() && (rs_changed || native_changed) {
         let cargo = find_on_path("cargo", path).map_or_else(|| "cargo".into(), |p| text(&p));
-        checks.push(check(
-            "cargo fmt",
-            vec![cargo.clone(), "fmt".into(), "--check".into()],
-        ));
-        let clippy = ["clippy", "--all-targets", "-q", "--", "-D", "warnings"];
-        checks.push(check(
-            "cargo clippy",
-            std::iter::once(cargo.clone())
-                .chain(clippy.map(String::from))
-                .collect(),
-        ));
+        checks.push(Check {
+            scan: Scan::RustFormat,
+            ..check(
+                "cargo fmt",
+                vec![cargo.clone(), "fmt".into(), "--check".into()],
+            )
+        });
+        let clippy = ["clippy", "--all-targets", "-q"];
+        checks.push(Check {
+            scan: Scan::Clippy,
+            ..check(
+                "cargo clippy",
+                std::iter::once(cargo.clone())
+                    .chain(clippy.map(String::from))
+                    .collect(),
+            )
+        });
         if tests != Tests::Skip {
             checks.push(check("cargo test", vec![cargo, "test".into(), "-q".into()]));
         }
